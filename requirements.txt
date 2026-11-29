@@ -1,0 +1,5 @@
+numpy>=1.24
+h5py>=3.8
+Pillow>=10.0
+# 打包单文件 exe 需要额外安装:
+# pip install pyinstaller

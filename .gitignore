@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# PyInstaller
+build/
+dist/
+*.spec
+
+# IDE / 编辑器
+.idea/
+.vscode/
+*.swp
+
+# 运行时生成的用户数据
+fy4_markers.json
+
+# 系统杂项
+Thumbs.db
+.DS_Store
