@@ -9,7 +9,7 @@
          (可用第3个参数指定其他输出目录)
 仅支持 NOM L1 (含 Data/NOMChannelxx 数据组); 只有导航数据的样例文件会提示无图像。
 """
-import sys, os, re, zlib, struct, json
+import sys, os, re, io, zlib, struct, json
 import numpy as np
 import h5py
 from PIL import Image, ImageDraw, ImageFont
@@ -415,95 +415,154 @@ def save_markers(markers):
         print("!! 标点保存失败:", e)
 
 # ---------------- 渲染主流程 (CLI / GUI 共用) ----------------
+def channel_names(path):
+    """静默列出文件中的图像通道名 (与 list_file 不同, 不打印)"""
+    with h5py.File(path, "r") as f:
+        if "Data" not in f:
+            return []
+        return sorted(k for k in f["Data"].keys() if k.startswith("NOMChannel"))
+
+def prepare_context(path, do_cloud=False, do_map=False, markers=None):
+    """一次性准备叠加要素上下文 (云掩膜/几何参数), 供多通道批量渲染复用"""
+    ctx = {"cloud": None, "geom": None, "markers": markers}
+    if do_map or markers:
+        ctx["geom"] = get_geom(path)
+    if do_cloud:
+        ctx["cloud"] = compute_cloud(path)
+    return ctx
+
+def render_image(path, spec, ctx, do_color=False, do_bar=False):
+    """渲染单通道 ('tc'=真彩色合成) 到内存。返回 (np.ndarray, meta dict)。
+
+    叠加顺序硬约束: 云 -> 地理 -> 标点 -> 色标条(必须最后, 否则扩幅后 mask 尺寸不匹配)
+    """
+    if spec == "tc":
+        return _render_tc(path, ctx)
+    n = f"NOMChannel{int(spec):02d}"
+    with h5py.File(path, "r") as f:
+        if "Data" not in f or n not in f["Data"]:
+            raise ValueError(f"文件无图像通道 {n}")
+        v = dn_phys(f["Data"][n], f["Calibration"][cal_name(n)])
+    kind = detect_kind(v)
+    fin = v[np.isfinite(v)]
+    info = (f"范围 {np.nanmin(fin):.1f}~{np.nanmax(fin):.1f}"
+            if len(fin) else "空")
+    do_map = ctx["geom"] is not None
+    markers, cloud = ctx["markers"], ctx["cloud"]
+    suffix = ""
+    if kind == "IR" and (do_color or do_map):
+        img = colorize_ir(v)
+        suffix += "_color"
+    else:
+        img = render(v, kind)
+        if do_map or cloud is not None or markers:
+            img = np.dstack([img] * 3)
+    N = v.shape[0]
+    if cloud is not None:
+        if kind == "IR" and (do_color or do_map):
+            img = overlay_cloud_outline(img, cloud)  # 伪彩: 轮廓描边
+        else:
+            img = overlay_cloud(img, cloud)          # 灰度: 半透明涂白
+    if do_map:
+        H, dth, lon0 = ctx["geom"]
+        img = add_map(img, H, dth, N, lon0)
+        suffix += "_map"
+    if markers:
+        H, dth, lon0 = ctx["geom"]
+        img = np.asarray(draw_markers(Image.fromarray(img), markers,
+                                      H, dth, N, lon0))
+    if kind == "IR" and do_color and do_bar:
+        img = add_colorbar(img)      # 色标条最后拼, 否则 mask 尺寸不匹配
+        suffix += "_bar"
+    tail = ("_cloud" if cloud is not None else "") + ("_mk" if markers else "")
+    meta = {"name": n, "kind": kind, "label": chan_label(n), "info": info,
+            "suffix": suffix, "tail": tail,
+            "size": [int(img.shape[1]), int(img.shape[0])]}
+    return img, meta
+
+def _render_tc(path, ctx):
+    """真彩色合成 (CH_02 红 / 0.5*(CH_01+CH_03) 伪绿 / CH_01 蓝)"""
+    names = channel_names(path)
+    need = ["NOMChannel01", "NOMChannel02", "NOMChannel03"]
+    miss = [x for x in need if x not in names]
+    if miss:
+        raise ValueError("真彩色需要 01/02/03 通道, 本文件缺: " + ",".join(miss))
+    with h5py.File(path, "r") as f:
+        rgb = {}
+        for n in need:
+            v = dn_phys(f["Data"][n], f["Calibration"][cal_name(n)])
+            m = np.nanpercentile(v, 99.7)
+            g = np.nan_to_num(np.clip(v / max(m, 1e-6), 0, 1), nan=0)
+            rgb[n] = g ** 0.8
+    R, G, B = (rgb["NOMChannel02"],
+               0.5 * (rgb["NOMChannel01"] + rgb["NOMChannel03"]),
+               rgb["NOMChannel01"])
+    img = (np.dstack([R, G, B]) * 255).astype(np.uint8)
+    cloud, markers = ctx["cloud"], ctx["markers"]
+    if cloud is not None:
+        img = overlay_cloud_outline(img, cloud)      # 真彩: 轮廓描边
+    if ctx["geom"] is not None:
+        H, dth, lon0 = ctx["geom"]
+        img = add_map(img, H, dth, img.shape[0], lon0)
+    if markers:
+        H, dth, lon0 = ctx["geom"]
+        img = np.asarray(draw_markers(Image.fromarray(img), markers,
+                                      H, dth, img.shape[0], lon0))
+    tail = ("_cloud" if cloud is not None else "") + ("_mk" if markers else "")
+    meta = {"name": "truecolor", "kind": "TC", "label": "真彩色合成",
+            "info": "", "suffix": "", "tail": tail,
+            "size": [int(img.shape[1]), int(img.shape[0])]}
+    return img, meta
+
+def image_bytes(img, max_px=None):
+    """np 图像 -> PNG 字节 (可选降采样, 供 GUI 预览)"""
+    pi = Image.fromarray(np.ascontiguousarray(img))
+    if max_px and max(pi.size) > max_px:
+        pi.thumbnail((max_px, max_px), Image.LANCZOS)
+    buf = io.BytesIO()
+    pi.save(buf, "PNG")
+    return buf.getvalue()
+
+def save_rendered(outdir, base, img, meta):
+    """按元数据拼输出文件名并落盘, 返回输出路径"""
+    os.makedirs(outdir, exist_ok=True)
+    if meta["name"] == "truecolor":
+        out = os.path.join(outdir, f"{base}_truecolor{meta['tail']}.png")
+    else:
+        out = os.path.join(outdir,
+                           f"{base}_{meta['name'].replace('NOMChannel', 'CH_')}"
+                           f"{meta['suffix']}{meta['tail']}.png")
+    if img.ndim == 3:
+        _save_rgb(out, img)
+    else:
+        save_png(out, img)
+    return out
+
 def process(path, what, outdir, do_map=False, do_color=False, do_bar=False,
             do_cloud=False, markers=None):
-    names = list_file(path)
-    if what == "list" or not names:
+    """CLI 兼容壳: 循环渲染 + 落盘"""
+    names = channel_names(path)
+    if what == "list":
+        list_file(path)
         return
-    os.makedirs(outdir, exist_ok=True)
+    if not names:
+        print("!! 本文件没有图像数据组 (仅含导航/质检数据)。")
+        return
     base = os.path.basename(path).split(".")[0]
-    H = dth = lon0 = None
-    if do_map or markers:
-        H, dth, lon0 = get_geom(path)
-
-    cloud = compute_cloud(path) if do_cloud else None
-    tail = ""
-    if cloud is not None:
-        tail += "_cloud"
-    if markers:
-        tail += "_mk"
-
+    ctx = prepare_context(path, do_cloud, do_map, markers)
     if what == "tc":
-        need = ["NOMChannel01", "NOMChannel02", "NOMChannel03"]
-        if not all(n in names for n in need):
-            print("真彩色需要 01/02/03 通道, 本文件缺:",
-                  [n for n in need if n not in names])
-            sys.exit(1)
-        with h5py.File(path, "r") as f:
-            rgb = {}
-            for n in need:
-                v = dn_phys(f["Data"][n], f["Calibration"][cal_name(n)])
-                m = np.nanpercentile(v, 99.7)
-                g = np.nan_to_num(np.clip(v / max(m, 1e-6), 0, 1), nan=0)
-                rgb[n] = g ** 0.8
-        R, G, B = (rgb["NOMChannel02"],
-                   0.5 * (rgb["NOMChannel01"] + rgb["NOMChannel03"]),
-                   rgb["NOMChannel01"])
-        img = (np.dstack([R, G, B]) * 255).astype(np.uint8)
-        N = img.shape[0]
-        if cloud is not None:
-            img = overlay_cloud_outline(img, cloud)   # 真彩: 轮廓描边
-        if do_map:
-            img = add_map(img, H, dth, N, lon0)
-        if markers:
-            pi = draw_markers(Image.fromarray(img), markers, H, dth, N, lon0)
-            img = np.asarray(pi)
-        out = os.path.join(outdir, base + "_truecolor" + tail + ".png")
-        _save_rgb(out, img)
+        img, meta = render_image(path, "tc", ctx)
+        out = save_rendered(outdir, base, img, meta)
         print("输出:", out)
         return
-
     todo = names if what == "all" else [f"NOMChannel{int(what):02d}"]
-    with h5py.File(path, "r") as f:
-        for n in todo:
-            if n not in names:
-                print(f"通道 {n} 不存在。可用: {names}")
-                sys.exit(1)
-            v = dn_phys(f["Data"][n], f["Calibration"][cal_name(n)])
-            kind = detect_kind(v)
-            fin = v[np.isfinite(v)]
-            info = (f"范围 {np.nanmin(fin):.1f}~{np.nanmax(fin):.1f}"
-                    if len(fin) else "空")
-            suffix = ""
-            if kind == "IR" and (do_color or do_map):
-                img = colorize_ir(v)
-                suffix += "_color"
-            else:
-                img = render(v, kind)
-                if do_map or cloud is not None or markers:
-                    img = np.dstack([img] * 3)
-            N = v.shape[0]
-            if cloud is not None:
-                if kind == "IR" and (do_color or do_map):
-                    img = overlay_cloud_outline(img, cloud)  # 伪彩: 轮廓
-                else:
-                    img = overlay_cloud(img, cloud)          # 灰度: 涂白
-            if do_map:
-                img = add_map(img, H, dth, N, lon0)
-                suffix += "_map"
-            if markers:
-                pi = draw_markers(Image.fromarray(img), markers, H, dth, N, lon0)
-                img = np.asarray(pi)
-            if kind == "IR" and do_color and do_bar:
-                img = add_colorbar(img)      # 色标条最后拼, 否则 mask 尺寸不匹配
-                suffix += "_bar"
-            out = os.path.join(outdir,
-                               f"{base}_{n.replace('NOMChannel', 'CH_')}{suffix}{tail}.png")
-            if img.ndim == 3:
-                _save_rgb(out, img)
-            else:
-                save_png(out, img)
-            print(f"{chan_label(n)} [{kind}] {info} -> {out}")
+    for n in todo:
+        if n not in names:
+            print(f"通道 {n} 不存在。可用: {names}")
+            sys.exit(1)
+        img, meta = render_image(path, int(n[-2:]), ctx, do_color, do_bar)
+        out = save_rendered(outdir, base, img, meta)
+        print(f"{meta['label']} [{meta['kind']}] {meta['info']} -> {out}")
 
 def main():
     if os.name == "nt":

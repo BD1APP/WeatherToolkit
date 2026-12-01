@@ -1,11 +1,11 @@
-# WeatherToolkit — 风云四号 AGRI 圆盘数据解码器
+# WeatherToolkit — 风云卫星解码工作台
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0.html)
 ![Platform](https://img.shields.io/badge/platform-Windows%2010/11%20x64-lightgrey)
 
-WeatherToolkit 是一个 Windows 桌面工具，用于解码 **FY-4A / FY-4B 静止气象卫星 AGRI L1 圆盘（NOM）HDF 数据**：15 个通道渲染、真彩色合成、红外伪彩温标、温度色标条、云层检测、10 米精度地理叠加、位置标点，一条龙出图。
+WeatherToolkit 是一个 Windows 桌面工作台，用于解码 **FY-4 AGRI L1 圆盘（NOM）HDF**、**FY-3 MERSI L1 轨道 HDF** 与 **FY-2 S-VISSR 展宽二进制**：15+25+5 通道渲染、真彩色合成、红外伪彩温标、温度色标条、云层检测、地理叠加、位置标点、一键出图，一条龙出图。
 
-数据来源为 [国家卫星气象中心（NSMC）数据服务网](https://data.nsmc.org.cn/)——注册实名账号即可免费下载 FY-2/FY-3/FY-4 各级数据。
+数据来源为 [国家卫星气象中心（NSMC）数据服务网](https://data.nsmc.org.cn/)——注册实名账号即可免费下载 FY-2/FY-3/FY-4 各级数据；FY-2 S-VISSR 亦支持自接收的解调数据流。
 
 ## 截图
 
@@ -15,38 +15,47 @@ WeatherToolkit 是一个 Windows 桌面工具，用于解码 **FY-4A / FY-4B 静
 
 ## 功能特性
 
-- **15 通道渲染**：AGRI 全部波段，GUI 下拉选择或一键渲染全部，通道标签带官方中心波长（`CH_13[10.8um]` 格式）
-- **真彩色合成**：CH_01（蓝）+ CH_02（红）+ CH_03（伪绿 0.5×(C01+C03)），无需绿光通道
-- **红外伪彩温标**：亮温 190~330K 五段配色，白=深对流云顶，黑=暖地表
-- **温度色标条**：伪彩图右侧拼接色带 + K/°C 双刻度
-- **云层检测**：CH_13 单通道阈值（BT<270K）；伪彩/真彩模式画白色轮廓描边，灰度图半透明涂白。注：夜间低云/雾检测能力有限
-- **10 米地理叠加**：Natural Earth 10m 海岸线（亮黄）+ 国界（暗黄）+ 10° 经纬网 + 赤道/中央经线；投影为 GEO 视线角正向公式，配准误差 1~2 像素
-- **位置标点**：内置 794 个城市库（Natural Earth populated places，中国全部 + 全球百万级人口）、IP 定位本机、手动经纬度；自定义名称与颜色，持久化保存，投影绘制在图上
-- **自动分目录**：按卫星 + 观测时次自动归档（`<出图根>\<FY-4B>\<20261129_0200>\`）
+- **工作台式 GUI**（pywebview + Edge WebView2）：左侧 SatDump 风格行式折叠功能栏（数据源 / 观测通道 / 合成产品 / 叠加要素 / 输出设置）+ 右侧纯黑预览画布（滚轮缩放、拖拽平移、缩放/平移边界钳制）+ 底部状态条与日志抽屉
+- **观测通道按应用场景分组**：综合天气监测（CH_13 全天候主力）、高分辨率可见光（CH_02）、云顶高度判识（CH_02+CH_13 对比）、卷云判识（CH_04）、火点与高温源（CH_07）、水汽监测（CH_09/10/11）等，另附全通道清单兜底
+- **叠加要素即勾即显**：勾选地理叠加 / 温度色标条 / 云层检测 / 位置标点后自动带读条重渲染预览
+- **一键出图**：全部通道各出一张，并按卫星条件自动附加真彩色合成与红外伪彩"热度图"，逐张推送进度
+- **多卫星数据源**（经真实样例数据验证）：
+  - **FY-4A/4B AGRI L1 NOM**（15/14 通道，波长表自适应；GEO 纯导航产品自动识别并提示）
+  - **FY-3C/D/E/H MERSI L1**（自省式解析 1KM/250M/GRAN 产品，辐射值经 Planck 反演转亮温，真彩合成波长自适应，逐像素经纬度配准叠加）
+  - **FY-2H NOM HDF 标称投影产品**（VIS/IR1~IR4 + VIS 1.25km 全分辨率，CAL 查表定标）
+  - **FY-2 S-VISSR 展宽数据**（解扰有效信息流）与 **CSV 压缩归档**（41260B 定长记录，跨行收集子交换定标组）
+  - **GK-2A LRIT 已解码图像**（SatDump 风格接收产物：PGM + product.cbor 定标/geos 投影，支持伪彩/色标条/地理叠加）
+- **10 米地理叠加**：Natural Earth 10m 海岸线（亮黄）+ 国界（暗黄）+ 10° 经纬网；FY-4 为 GEO 视线角正向公式（配准误差 1~2 像素）
+- **位置标点**：内置 794 个城市库（Natural Earth populated places，中国全部 + 全球百万级人口）、IP 定位本机、手动经纬度；自定义名称与颜色，持久化保存
+- **输出设置持久化**：默认保存位置可选图片文件夹 / 系统下载文件夹 / 自定义目录（`fy4_settings.json`）
 - **单文件免安装**：exe 自带全部地理数据与城市库，离线可用（IP 定位除外）
 
 ## 快速开始
 
 ### 方式一：直接运行（推荐）
 
-下载 Release 中的 `fy4_gui.exe`（标准版）或 `fy4_gui_dl.exe`（下载版），双击即用：
+下载 Release 中的 `fy_app.exe`，双击即用：
 
-1. 选择 NSMC 下载的 AGRI L1 HDF 文件
-2. 点「读取通道列表」
-3. 勾选叠加选项，选通道渲染 / 全部渲染 / 真彩色合成
+> 单文件 exe 首次启动需解压到临时目录（杀软扫描可能进一步拖慢），属正常现象；再次启动会明显加快。
 
-| 版本 | 输出目录留空时的默认保存位置 |
+1. 「数据源」选择数据文件（自动识别 FY-4 / FY-3 / FY-2）
+2. 「观测通道」点击通道行渲染预览，或勾选通道批量出图
+3. 「叠加要素」勾选地理叠加 / 云层检测等，预览自动刷新
+4. 点击「一键出图」
+
+| 输出设置选项 | 输出目录留空时的默认保存位置 |
 |---|---|
-| `fy4_gui.exe` | `<图片>\FY4\<卫星>\<日期_时次>` |
-| `fy4_gui_dl.exe` | `<下载文件夹>\<卫星>\<日期_时次>` |
+| 系统图片文件夹 | `<图片>\FY4\<卫星>\<日期_时次>` |
+| 系统下载文件夹 | `<下载文件夹>\<卫星>\<日期_时次>` |
+| 自定义目录 | `<所选目录>\<卫星>\<日期_时次>` |
 
-出图根目录可用环境变量 `FY4_OUT_ROOT` 自定义。
+出图根目录也可用环境变量 `FY4_OUT_ROOT` 自定义。
 
 ### 方式二：从源码运行
 
 ```bash
 pip install -r requirements.txt
-python src/fy4_gui.py
+python src/fy_app.py
 ```
 
 ### 方式三：自行打包单文件 exe
@@ -55,7 +64,9 @@ python src/fy4_gui.py
 build_exe.bat        # 需先安装: pip install pyinstaller
 ```
 
-## AGRI 15 通道速查（FY-4B）
+## 卫星与数据格式
+
+### FY-4 AGRI 15 通道速查（FY-4B）
 
 | 通道 | 波长 | 分辨率 | 用途 |
 |---|---|---|---|
@@ -75,17 +86,44 @@ build_exe.bat        # 需先安装: pip install pyinstaller
 | CH_14 | 12.00μm | 4km | 云、总水汽量，地表温度 |
 | CH_15 | 13.3μm | 4km | 云、水汽（CO₂ 吸收段） |
 
+### FY-2 VISSR 5 通道（02 批 S-VISSR2.0）
+
+| 通道 | 波段(μm) | 分辨率 | 用途 |
+|---|---|---|---|
+| VIS | 0.55~0.90 | 1.25km | 白天的云、雪、水体 |
+| IR1 | 10.3~11.3 | 5km | 昼夜云、下垫面温度（伪彩热度图首选） |
+| IR2 | 11.5~12.5 | 5km | 昼夜云（分裂窗） |
+| IR3 | 6.3~7.6 | 5km | 中高层水汽、半透明卷云顶温 |
+| IR4 | 3.5~4.0 | 5km | 火点、高温目标 |
+
+S-VISSR 解码支持解调/解扰后的有效信息流（每线 44356 字节）；含同步码的原始加扰流暂不支持。归档压缩格式（CSV）待真实样例校准。
+
+### FY-3 MERSI L1
+
+自省式解析：按 `band_name` 属性枚举全部 `EV_` 数据集（1KM 聚合产品与 250M 独立波段数据集均支持），中心波长取自文件属性 `Effect_Center_WaveLength`；发射波段辐射值经 Planck 反演转亮温（含 `TBB_Trans_Coefficient_A/B` 修正）。几何配准使用文件内（或伴随 GEO 文件）`Latitude/Longitude` 每 5 像元格网，叠加定位误差约 5~15 像元。
+
 ## 数据格式说明
 
-解码针对 NSMC 的 FY-4 AGRI L1 圆盘产品 HDF5 布局：
+### FY-4 AGRI L1 圆盘 NOM HDF
 
 - 图像数据：`Data/NOMChannel01~15`（DN，12bit，65535 为填充值）
 - 定标查找表：`Calibration/CALChannel01~15`（查表转辐亮度/亮温/反照率）
 - 几何导航：`Navigation` 组（卫星高度、采样角、星下点经度）用于 GEO 视线角投影
 
+### FY-3 MERSI L1
+
+- `EV_250_Aggr.1KM_RefSB[4]`（波段 1~4）/ `EV_1KM_RefSB[15]`（5~19）/ `EV_1KM_Emissive[4]`（20~23）/ `EV_250_Aggr.1KM_Emissive[2]`（24~25）
+- 定标：数据集属性 `Slope/Intercept`；填充值 65535 / 65533
+
+### FY-2 S-VISSR2.0
+
+- 每线有效信息 12 段：文件段 + IR1~IR3 高 8 位 + VIS1~VIS4（6bit）+ IR1~IR3 低 2 位 + IR4（10bit）
+- 文件段内含线时间 BCD、常数块（星下点经度/卫星高度/采样角/星下点行列号）与定标块
+
 ## 数据来源与致谢
 
 - **数据产品**：国家卫星气象中心（NSMC）风云卫星数据服务网
+- **格式文档**：NSMC《风云二号（02）批静止气象卫星数据格式》《FY-3D 中分辨率光谱成像仪 L1 数据》
 - **地理数据**：[Natural Earth](https://www.naturalearthdata.com/)（公有领域），10m shapefile 资源线索来自 [SatDump](https://satdump.org/) 项目的资源目录
 - **城市库**：Natural Earth populated places（中国全部城市 + 全球 pop_max≥100 万）
 - **思路参考**：NADIR Station（AGPL-3.0）、SatDump 等开源卫星工具链
@@ -95,27 +133,36 @@ build_exe.bat        # 需先安装: pip install pyinstaller
 ```
 WeatherToolkit/
 ├── src/
-│   ├── fy4_decode.py     # 核心：HDF 读取/定标/渲染/投影/地理叠加/标点（CLI + 模块双用）
-│   ├── fy4_gui.py        # 标准版 GUI（tkinter，输出默认 图片\FY4）
-│   ├── fy4_gui_dl.py     # 下载版 GUI（输出默认 系统下载文件夹）
+│   ├── fy_app.py         # GUI 主入口: pywebview 窗口 + js_api 桥（进度事件/设置持久化）
+│   ├── ui/               # Web 前端: index.html + app.css + app.js
+│   ├── sat_registry.py   # 数据源识别 + 各卫星通道目录 + 场景分组表
+│   ├── fy4_decode.py     # FY-4 核心: HDF 读取/定标/渲染/投影/地理叠加/标点（CLI + 模块双用）
+│   ├── fy2_svisr.py      # FY-2 S-VISSR2.0 解码（位级解复用/定标/自旋扫描投影）
+│   ├── fy3_mersi.py      # FY-3 MERSI L1 自省解析/亮温反演/刈幅最近邻配准 + HRPT 解析层
 │   └── fy4_cities.py     # 城市库常量（由 Natural Earth 数据自动生成，勿手改）
 ├── data/                 # Natural Earth 地理数据（打包时 --add-data 嵌入 exe）
 ├── docs/screenshots/     # README 用图
-├── build_exe.bat         # 一键打包两个 exe
+├── build_exe.bat         # 一键打包 fy_app.exe
 └── requirements.txt
 ```
 
-- **CLI 用法**：`python src/fy4_decode.py <HDF> [list|通道号|all|tc] [outdir] [map color bar cloud mark]`
-- **标点持久化**：exe 同目录 / src 目录下的 `fy4_markers.json`
-- **关键函数**：`process()`（渲染主流程，CLI/GUI 共用）、`geo_to_px()`（GEO 投影正向公式）、`load_shp_polylines()`（无依赖 SHP 解析器，支持 Polyline/Polygon）
-- **叠加顺序**：像素级叠加（云→地理→标点）必须在 `add_colorbar()` 之前，否则色标条扩幅后 mask 尺寸不匹配
+- **CLI 用法**（FY-4）: `python src/fy4_decode.py <HDF> [list|通道号|all|tc] [outdir] [map color bar cloud mark]`
+- **渲染约定**：三类解码器统一 `prepare_context() → render_image(path, spec, ctx, do_color, do_bar) → (img, meta)` 形态，`fd.save_rendered()` 落盘，`fd.image_bytes(img, max_px)` 出预览
+- **标点持久化**：exe 同目录 / src 目录下的 `fy4_markers.json`；输出偏好存于 `fy4_settings.json`
+- **叠加顺序硬约束**：像素级叠加（云→地理→标点）必须在 `add_colorbar()` 之前，否则色标条扩幅后 mask 尺寸不匹配
+- **进度事件**：后台线程经 `window.evaluate_js("App.onEvent(...)")` 推送 `log/progress/render_state/export_done` 事件
+
+### 待真实样例校准
+
+- FY-2 归档 CSV 部分产品的定标块为零填充（自动检测后回退线性近似亮温，日志明示）；定标块含有效查表时自动跨行收集拼装
+- FY-3 HRPT 图像重组（帧统计解析层已实现，待样例验证）
 
 ### TODO（欢迎 PR）
 
-- [ ] 支持 FY-4A（14 通道）波长表与产品名自适应
+- [ ] GK-2A 等 .cadu 原始传输流解码（CADU→VCDU→xRIT→图像全链路，LRIT/HRIT 受 KMA 密钥加密）
+- [ ] FY-3 HRPT 图像重组（待真实样例验证）
 - [ ] 更多投影输出（等经纬/墨卡托裁剪重投影）
 - [ ] 通道差值产品（CH_13−CH_14 水汽修正、CH_07 火点增强）
-- [ ] 配置文件持久化输出目录偏好
 - [ ] 多语言 README
 
 ## 许可证

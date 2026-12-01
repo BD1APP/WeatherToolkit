@@ -17,6 +17,8 @@ dist/
 
 # 运行时生成的用户数据
 fy4_markers.json
+fy4_settings.json
+fy_app_diag.log
 
 # 系统杂项
 Thumbs.db

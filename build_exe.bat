@@ -1,21 +1,23 @@
 @echo off
-REM WeatherToolkit 一键打包: 生成 dist\fy4_gui.exe 与 dist\fy4_gui_dl.exe
-REM 前置: pip install -r requirements.txt pyinstaller
+REM WeatherToolkit one-click packaging: dist\fy_app.exe (pywebview GUI, single file)
+REM Requires: pip install -r requirements.txt pyinstaller
 setlocal
 cd /d "%~dp0"
 
-set DATA=--add-data "data\ne_10m_coastline.shp;." --add-data "data\ne_10m_admin_0_countries.shp;." --add-data "data\ne_110m_coastline.geojson;."
+set DATA=--add-data "%~dp0data\ne_10m_coastline.shp;." --add-data "%~dp0data\ne_10m_admin_0_countries.shp;." --add-data "%~dp0data\ne_110m_coastline.geojson;."
+set UI=--add-data "%~dp0src\ui\index.html;ui" --add-data "%~dp0src\ui\app.css;ui" --add-data "%~dp0src\ui\app.js;ui"
 
-echo === [1/2] fy4_gui.exe ===
-pyinstaller --clean -F -w %DATA% --distpath dist --workpath build\work --specpath build src\fy4_gui.py || goto :err
-
-echo === [2/2] fy4_gui_dl.exe ===
-pyinstaller -F -w %DATA% --distpath dist --workpath build\work --specpath build src\fy4_gui_dl.py || goto :err
+echo === [1/2] fy_app.exe ===
+pyinstaller --clean -F -w %DATA% %UI% --distpath dist --workpath build\work --specpath build --hidden-import webview.platforms.edgechromium --hidden-import webview.platforms.winforms src\fy_app.py || goto :err
 
 echo.
-echo 完成! 产物: dist\fy4_gui.exe  dist\fy4_gui_dl.exe
+echo [2/2] cleanup workpath
+if exist build\work rmdir /s /q build\work
+
+echo.
+echo Done! Output: dist\fy_app.exe
 goto :eof
 
 :err
-echo 打包失败, 请检查 pyinstaller 是否安装: pip install pyinstaller
+echo Build failed. Install pyinstaller first: pip install pyinstaller
 exit /b 1
