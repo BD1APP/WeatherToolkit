@@ -69,6 +69,55 @@ SCENARIO_GROUPS = [
 IR_WINDOW_NUM = 13          # 各卫星红外窗伪彩"热度图"对应通道号语义
 
 
+def satellite_class(kind):
+    """轨道分类: GEO 静止 (FY4/FY2/GK2A) / LEO 极轨 (FY3)"""
+    return "LEO" if kind == "FY3" else "GEO"
+
+
+def mode_catalog(path, info):
+    """可视化数据标签页模式表: 按通道目录波长自适应匹配
+
+    返回 [{id,label,style,spec}]:
+      cloud 黑白红外窗灰度 / temp 红蓝温标 / vapor 蓝白水汽 / tc 真彩色
+    """
+    chans = channel_catalog(path, info)
+
+    def wave_num(w):
+        try:
+            return float(re.match(r"[\d.]+", str(w)).group())
+        except Exception:
+            return None
+
+    vapor, temp = None, None
+    for c in chans:
+        if not c.get("ir"):
+            continue
+        w = wave_num(c.get("wave"))
+        if w is None:
+            continue
+        if vapor is None and 6.0 <= w <= 7.6:
+            vapor = c
+        if temp is None and 10.2 <= w <= 11.6:
+            temp = c
+    if temp is None:
+        irc = [c for c in chans if c.get("ir")]
+        temp = irc[-1] if irc else None
+    comp = composite_support(chans, info.get("kind"))
+    modes = []
+    if temp:
+        modes.append({"id": "cloud", "label": "云图", "style": "黑白 · 红外窗区",
+                      "spec": temp["num"]})
+        modes.append({"id": "temp", "label": "温度图", "style": "红蓝温标",
+                      "spec": temp["num"]})
+    if vapor:
+        modes.append({"id": "vapor", "label": "水汽图", "style": "蓝白增强",
+                      "spec": vapor["num"]})
+    if comp.get("truecolor"):
+        modes.append({"id": "tc", "label": "真彩色", "style": "RGB 合成",
+                      "spec": "tc"})
+    return modes
+
+
 def _is_ir(wave_str):
     """按波长判断 IR/VIS 徽标"""
     try:

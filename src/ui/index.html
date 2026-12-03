@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>WeatherToolkit — 风云卫星解码工作台</title>
+<title>WeatherToolkit — 多卫星解码工作台 v3</title>
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
@@ -12,191 +12,261 @@
     <span class="brand-mark">WT</span>
     <div class="brand-text">
       <strong>WeatherToolkit</strong>
-      <span>风云卫星解码工作台</span>
     </div>
   </div>
-  <div class="top-status">
-    <span id="sat-chip" class="chip chip-hidden" data-kind="">未加载数据</span>
-  </div>
+  <nav class="tabbar" id="tabbar">
+    <button class="tab active" data-tab="viz">可视化数据</button>
+    <button class="tab" data-tab="single">单帧绘制</button>
+    <button class="tab" data-tab="frames">多帧连续</button>
+    <button class="tab" data-tab="layers">多图层叠加</button>
+  </nav>
   <div class="top-actions">
-    <button id="btn-log" class="ghost-btn" title="展开/收起运行日志">运行日志 <em id="log-count">0</em></button>
+    <span id="sat-chip" class="chip chip-hidden" data-kind="">未加载数据</span>
+    <button id="btn-export-top" class="std-btn small" disabled>导出</button>
+    <button id="btn-settings" class="ghost-btn small">设置</button>
+    <button id="btn-log" class="ghost-btn small" title="展开/收起运行日志">日志 <em id="log-count">0</em></button>
   </div>
 </header>
 
-<div id="layout">
-  <!-- ============ 左侧功能栏 ============ -->
-  <aside id="sidebar">
+<main id="pages">
 
-    <!-- 1 数据源 -->
-    <section class="panel open" data-panel="source">
-      <button class="panel-head" data-toggle>
-        <span class="panel-no">01</span>
-        <span class="panel-title">数据源</span>
-        <span class="panel-arrow"></span>
-      </button>
-      <div class="panel-body">
-        <div class="file-row">
-          <input id="file-path" type="text" readonly placeholder="选择 HDF / S-VISSR 数据文件">
-          <button id="btn-file" class="std-btn">浏览…</button>
-        </div>
-        <div id="file-card" class="file-card hidden">
-          <div class="file-card-row"><label>卫星</label><span id="fc-sat">—</span></div>
-          <div class="file-card-row"><label>仪器</label><span id="fc-inst">—</span></div>
-          <div class="file-card-row"><label>观测</label><span id="fc-stamp">—</span></div>
-          <div class="file-card-row"><label>规格</label><span id="fc-size">—</span></div>
-        </div>
-      </div>
-    </section>
-
-    <!-- 2 观测通道 -->
-    <section class="panel" data-panel="channels">
-      <button class="panel-head" data-toggle>
-        <span class="panel-no">02</span>
-        <span class="panel-title">观测通道</span>
-        <span class="panel-arrow"></span>
-      </button>
-      <div class="panel-body">
-        <div id="chan-groups" class="chan-groups">
-          <p class="hint">加载数据源后按观测场景分组展示</p>
-        </div>
-        <div class="row-btns">
-          <button id="btn-render-selected" class="std-btn" disabled>渲染所选 (0)</button>
-        </div>
-      </div>
-    </section>
-
-    <!-- 3 合成产品 -->
-    <section class="panel" data-panel="composite">
-      <button class="panel-head" data-toggle>
-        <span class="panel-no">03</span>
-        <span class="panel-title">合成产品</span>
-        <span class="panel-arrow"></span>
-      </button>
-      <div class="panel-body">
-        <div class="opt-row">
-          <label class="check"><input type="checkbox" id="opt-tc"><span>真彩色合成</span></label>
-          <span class="opt-note" id="tc-avail">需 CH_01/02/03</span>
-        </div>
-        <div class="opt-row">
-          <label class="check"><input type="checkbox" id="opt-ir-color"><span>红外伪彩温标（热度图）</span></label>
-        </div>
-        <p class="hint">勾选后立即作为预览/出图的渲染方式；一键出图将按卫星条件自动附加。</p>
-      </div>
-    </section>
-
-    <!-- 4 叠加要素 -->
-    <section class="panel" data-panel="overlay">
-      <button class="panel-head" data-toggle>
-        <span class="panel-no">04</span>
-        <span class="panel-title">叠加要素</span>
-        <span class="panel-arrow"></span>
-      </button>
-      <div class="panel-body">
-        <div class="opt-grid">
-          <label class="check"><input type="checkbox" id="opt-map"><span>地理叠加</span></label>
-          <label class="check"><input type="checkbox" id="opt-bar"><span>温度色标条</span></label>
-          <label class="check"><input type="checkbox" id="opt-cloud"><span>云层检测</span></label>
-          <label class="check"><input type="checkbox" id="opt-mark"><span>位置标点</span></label>
-        </div>
-        <p class="hint">勾选任一要素将自动重渲染右侧预览。</p>
-        <div id="marker-box" class="marker-box hidden">
-          <div class="mk-row">
-            <select id="mk-city" title="城市库 (794 个)"></select>
-            <button id="btn-locip" class="std-btn">定位本机</button>
-          </div>
-          <div class="mk-row">
-            <input id="mk-name" type="text" placeholder="名称">
-            <input id="mk-lon" type="text" placeholder="经度" inputmode="decimal">
-            <input id="mk-lat" type="text" placeholder="纬度" inputmode="decimal">
-            <input id="mk-color" type="color" value="#ff3c3c" title="标点颜色">
-            <button id="btn-add-mk" class="std-btn">添加</button>
-          </div>
-          <ul id="mk-list" class="mk-list"></ul>
-        </div>
-      </div>
-    </section>
-
-    <!-- 5 输出设置 -->
-    <section class="panel" data-panel="output">
-      <button class="panel-head" data-toggle>
-        <span class="panel-no">05</span>
-        <span class="panel-title">输出设置</span>
-        <span class="panel-arrow"></span>
-      </button>
-      <div class="panel-body">
-        <label class="field-label">默认保存位置</label>
-        <select id="out-mode">
-          <option value="pictures">系统图片文件夹 (FY4_OUT_ROOT)</option>
-          <option value="downloads">系统下载文件夹</option>
-          <option value="custom">自定义目录</option>
-        </select>
-        <div class="file-row hidden" id="custom-dir-row">
-          <input id="custom-dir" type="text" readonly placeholder="选择自定义输出目录">
-          <button id="btn-custom-dir" class="std-btn">浏览…</button>
-        </div>
-        <label class="field-label">输出目录（留空 = 按默认位置自动分目录）</label>
-        <input id="outdir" type="text" placeholder="&lt;出图根&gt;\&lt;卫星&gt;\&lt;日期_时次&gt;">
-        <div class="file-row">
-          <input id="geo-file" type="text" readonly placeholder="FY-3 伴随几何 GEO 文件（可选）">
-          <button id="btn-geo-file" class="std-btn">浏览…</button>
-        </div>
-      </div>
-    </section>
-  </aside>
-
-  <!-- ============ 右侧预览区 ============ -->
-  <main id="stage">
-    <div id="stage-info">
-      <span id="stage-label">就绪</span>
-      <span id="stage-meta"></span>
-      <div class="stage-tools">
-        <span id="zoom-ind">100%</span>
-        <button id="btn-fit" class="ghost-btn small">适配</button>
-        <button id="btn-1to1" class="ghost-btn small">1:1</button>
-      </div>
-    </div>
-    <div id="viewport" tabindex="0">
-      <div id="empty-state">
+  <!-- ============ 标签1 可视化数据 ============ -->
+  <section id="page-viz" class="page active">
+    <div id="viz-viewport" class="viewer-vp" tabindex="0">
+      <img id="viz-img" alt="">
+      <div id="viz-empty" class="empty-overlay">
         <div class="empty-mark" aria-hidden="true"></div>
-        <h2>WeatherToolkit 解码工作台</h2>
-        <ol>
-          <li>在左侧「数据源」选择 FY-4 AGRI / FY-3 MERSI / FY-2 S-VISSR 数据文件</li>
-          <li>在「观测通道」点击通道行渲染预览，或勾选通道批量出图</li>
-          <li>在「叠加要素」勾选地理叠加 / 云层检测等，预览自动刷新</li>
-          <li>点击左下角「一键出图」输出全部通道 + 真彩色 + 红外伪彩</li>
-        </ol>
-      </div>
-      <div id="zoom-layer">
-        <img id="preview-img" alt="">
-      </div>
-      <div id="preview-progress" class="hidden">
-        <div class="pp-label" id="pp-label">渲染中…</div>
-        <div class="pp-bar"><div id="pp-fill"></div></div>
+        <h2>可视化数据</h2>
+        <p>导入卫星数据后以天气软件风格直观浏览</p>
+        <button id="btn-viz-import" class="primary-btn">导入数据</button>
       </div>
     </div>
-  </main>
+    <div id="viz-toolbar">
+      <div id="viz-modes"></div>
+      <div class="vt-sep"></div>
+      <button id="btn-viz-fit" class="vt-btn" title="适配窗口">⤢</button>
+    </div>
+    <div id="viz-info" class="tab-info">就绪</div>
+  </section>
+
+  <!-- ============ 标签2 单帧绘制 ============ -->
+  <section id="page-single" class="page">
+    <div id="layout">
+      <aside id="sidebar">
+        <!-- 1 数据源 -->
+        <section class="panel open" data-panel="source">
+          <button class="panel-head" data-toggle>
+            <span class="panel-no">01</span>
+            <span class="panel-title">数据源</span>
+            <span class="panel-arrow"></span>
+          </button>
+          <div class="panel-body">
+            <div class="file-row">
+              <input id="file-path" type="text" readonly placeholder="选择 HDF / S-VISSR 数据文件">
+              <button id="btn-file" class="std-btn">浏览…</button>
+            </div>
+            <div id="file-card" class="file-card hidden">
+              <div class="file-card-row"><label>卫星</label><span id="fc-sat">—</span></div>
+              <div class="file-card-row"><label>仪器</label><span id="fc-inst">—</span></div>
+              <div class="file-card-row"><label>观测</label><span id="fc-stamp">—</span></div>
+              <div class="file-card-row"><label>规格</label><span id="fc-size">—</span></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 2 观测通道 -->
+        <section class="panel" data-panel="channels">
+          <button class="panel-head" data-toggle>
+            <span class="panel-no">02</span>
+            <span class="panel-title">观测通道</span>
+            <span class="panel-arrow"></span>
+          </button>
+          <div class="panel-body">
+            <div id="chan-groups" class="chan-groups">
+              <p class="hint">加载数据源后按观测场景分组展示</p>
+            </div>
+            <div class="row-btns">
+              <button id="btn-render-selected" class="std-btn" disabled>渲染所选 (0)</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- 3 合成产品 -->
+        <section class="panel" data-panel="composite">
+          <button class="panel-head" data-toggle>
+            <span class="panel-no">03</span>
+            <span class="panel-title">合成产品</span>
+            <span class="panel-arrow"></span>
+          </button>
+          <div class="panel-body">
+            <div class="opt-row">
+              <label class="check"><input type="checkbox" id="opt-tc"><span>真彩色合成</span></label>
+              <span class="opt-note" id="tc-avail">需 CH_01/02/03</span>
+            </div>
+            <div class="opt-row">
+              <label class="check"><input type="checkbox" id="opt-ir-color"><span>红外伪彩温标（热度图）</span></label>
+            </div>
+            <p class="hint">勾选后立即作为预览/出图的渲染方式；一键出图将按卫星条件自动附加。</p>
+          </div>
+        </section>
+
+        <!-- 4 叠加要素 -->
+        <section class="panel" data-panel="overlay">
+          <button class="panel-head" data-toggle>
+            <span class="panel-no">04</span>
+            <span class="panel-title">叠加要素</span>
+            <span class="panel-arrow"></span>
+          </button>
+          <div class="panel-body">
+            <div class="opt-grid">
+              <label class="check"><input type="checkbox" id="opt-map"><span>地理叠加</span></label>
+              <label class="check"><input type="checkbox" id="opt-bar"><span>温度色标条</span></label>
+              <label class="check"><input type="checkbox" id="opt-cloud"><span>云层检测</span></label>
+              <label class="check"><input type="checkbox" id="opt-mark"><span>位置标点</span></label>
+            </div>
+            <p class="hint">勾选任一要素将自动重渲染右侧预览。</p>
+            <div id="marker-box" class="marker-box hidden">
+              <div class="mk-row">
+                <select id="mk-city" title="城市库 (794 个)"></select>
+                <button id="btn-locip" class="std-btn">定位本机</button>
+              </div>
+              <div class="mk-row">
+                <input id="mk-name" type="text" placeholder="名称">
+                <input id="mk-lon" type="text" placeholder="经度" inputmode="decimal">
+                <input id="mk-lat" type="text" placeholder="纬度" inputmode="decimal">
+                <input id="mk-color" type="color" value="#ff3c3c" title="标点颜色">
+                <button id="btn-add-mk" class="std-btn">添加</button>
+              </div>
+              <ul id="mk-list" class="mk-list"></ul>
+            </div>
+          </div>
+        </section>
+
+        <div class="side-export">
+          <button id="btn-export-all" class="primary-btn" disabled>一键出图</button>
+        </div>
+      </aside>
+
+      <!-- 右侧预览 -->
+      <main id="stage">
+        <div id="stage-info">
+          <span id="stage-label">就绪</span>
+          <span id="stage-meta"></span>
+          <div class="stage-tools">
+            <span id="zoom-ind">100%</span>
+            <button id="btn-fit" class="ghost-btn small">适配</button>
+            <button id="btn-1to1" class="ghost-btn small">1:1</button>
+          </div>
+        </div>
+        <div id="viewport" tabindex="0">
+          <div id="empty-state">
+            <div class="empty-mark" aria-hidden="true"></div>
+            <h2>单帧绘制</h2>
+            <ol>
+              <li>在左侧「数据源」选择卫星数据文件</li>
+              <li>点击通道行渲染预览；勾选叠加要素自动刷新</li>
+              <li>左下角「一键出图」输出全部通道 + 合成产品</li>
+            </ol>
+          </div>
+          <div id="zoom-layer">
+            <img id="preview-img" alt="">
+          </div>
+        </div>
+      </main>
+    </div>
+  </section>
+
+  <!-- ============ 标签3 多帧连续 ============ -->
+  <section id="page-frames" class="page">
+    <div class="frames-layout">
+      <aside class="tab-side">
+        <div class="tab-side-head">
+          <span class="tab-side-title">多时次文件</span>
+          <button id="btn-frames-import" class="std-btn">+ 导入</button>
+        </div>
+        <div id="frames-list" class="asset-list">
+          <p class="hint">导入同一卫星的多个时次文件，按时间排序组帧导出 GIF</p>
+        </div>
+        <div class="tab-side-opts">
+          <label class="field-label">渲染通道</label>
+          <select id="frame-channel"></select>
+          <label class="field-label">帧延迟 (ms)</label>
+          <input id="frame-delay" type="number" value="300" min="50" max="5000" step="50">
+          <div class="row-btns">
+            <button id="btn-frames-preview" class="std-btn" disabled>预览动画</button>
+            <button id="btn-frames-gif" class="primary-btn" disabled>生成 GIF</button>
+          </div>
+        </div>
+      </aside>
+      <main id="frames-stage">
+        <div id="frames-viewport" class="viewer-vp" tabindex="0">
+          <img id="frames-img" alt="">
+          <div id="frames-empty" class="empty-overlay">
+            <div class="empty-mark" aria-hidden="true"></div>
+            <h2>多帧连续</h2>
+            <p>同一卫星不同时次 → GIF 动图</p>
+          </div>
+        </div>
+        <div id="frames-info" class="tab-info">就绪</div>
+      </main>
+    </div>
+  </section>
+
+  <!-- ============ 标签4 多图层叠加 ============ -->
+  <section id="page-layers" class="page">
+    <div class="layers-layout">
+      <aside class="tab-side layers-side">
+        <div class="tab-side-head">
+          <span class="tab-side-title">素材区</span>
+          <button id="btn-layers-import" class="std-btn">+ 导入</button>
+        </div>
+        <div id="asset-list" class="asset-list">
+          <p class="hint">导入各类卫星数据；勾选参与叠加（静止卫星圆盘仅限一个，极轨数据无上限）；右键行可切换通道</p>
+        </div>
+        <div class="layer-opts" id="layer-opts">
+          <label class="field-label">新图层渲染方式</label>
+          <div class="opt-grid">
+            <label class="check"><input type="radio" name="layer-mode" value="gray" checked><span>单通道</span></label>
+            <label class="check"><input type="radio" name="layer-mode" value="ir_color"><span>热力图</span></label>
+            <label class="check"><input type="radio" name="layer-mode" value="tc"><span>真彩色</span></label>
+          </div>
+          <label class="check"><input type="checkbox" id="opt-coast" checked><span>海岸线 / 国界叠加</span></label>
+          <label class="check"><input type="checkbox" id="opt-grat" checked><span>经纬网</span></label>
+        </div>
+      </aside>
+      <main id="map-stage">
+        <div id="map-viewport" class="viewer-vp" tabindex="0">
+          <div id="map-world">
+            <img id="map-base" class="map-img" alt="">
+            <div id="map-layers"></div>
+            <img id="map-coast" class="map-img" alt="">
+          </div>
+          <div id="map-empty" class="empty-overlay">
+            <div class="empty-mark" aria-hidden="true"></div>
+            <h2>多图层叠加</h2>
+            <p>圆盘拉平为全球底图，极轨数据贴为瓦片</p>
+          </div>
+        </div>
+        <div id="map-info" class="tab-info">就绪</div>
+      </main>
+    </div>
+  </section>
+</main>
+
+<!-- 全局出图/GIF 进度 (浮动) -->
+<div id="export-progress" class="export-progress hidden">
+  <div class="ep-label" id="ep-label">出图进度</div>
+  <div class="ep-bar"><div id="ep-fill"></div></div>
+  <span id="ep-count">0/0</span>
 </div>
 
-<!-- ============ 底部操作栏 ============ -->
-<footer id="actionbar">
-  <div id="export-progress" class="export-progress hidden">
-    <div class="ep-label" id="ep-label">出图进度</div>
-    <div class="ep-bar"><div id="ep-fill"></div></div>
-    <span id="ep-count">0/0</span>
-  </div>
-  <div class="action-btns">
-    <button id="btn-preview" class="std-btn wide" disabled>渲染预览</button>
-    <button id="btn-export-all" class="primary-btn" disabled>一键出图</button>
-  </div>
-</footer>
-
-<!-- ============ 状态条 ============ -->
+<!-- 状态条 -->
 <div id="statusbar">
   <span id="st-status">就绪</span>
-  <span id="st-right">WeatherToolkit</span>
+  <span id="st-right">WeatherToolkit v3.0</span>
 </div>
 
-<!-- ============ 日志抽屉 ============ -->
+<!-- 日志抽屉 -->
 <div id="log-drawer" class="collapsed">
   <div class="log-head">
     <span>运行日志</span>
@@ -204,6 +274,37 @@
   </div>
   <pre id="log-box"></pre>
 </div>
+
+<!-- 设置模态 -->
+<div id="settings-modal" class="modal hidden">
+  <div class="modal-mask" data-close-modal></div>
+  <div class="modal-card">
+    <div class="modal-head">
+      <strong>设置</strong>
+      <button class="ghost-btn small" data-close-modal>关闭</button>
+    </div>
+    <label class="field-label">默认保存位置</label>
+    <select id="out-mode">
+      <option value="pictures">系统图片文件夹 (FY4_OUT_ROOT)</option>
+      <option value="downloads">系统下载文件夹</option>
+      <option value="custom">自定义目录</option>
+    </select>
+    <div class="file-row hidden" id="custom-dir-row">
+      <input id="custom-dir" type="text" readonly placeholder="选择自定义输出目录">
+      <button id="btn-custom-dir" class="std-btn">浏览…</button>
+    </div>
+    <label class="field-label">FY-3 伴随几何 GEO 文件（可选）</label>
+    <div class="file-row">
+      <input id="geo-file" type="text" readonly placeholder="选择 GEO 导航文件">
+      <button id="btn-geo-file" class="std-btn">浏览…</button>
+    </div>
+    <p class="hint">修改后立即保存。输出目录留空时按默认位置自动分目录。</p>
+    <input id="outdir" type="hidden">
+  </div>
+</div>
+
+<!-- 右键通道菜单 -->
+<div id="ctx-menu" class="ctx-menu hidden"></div>
 
 <div id="toast" class="hidden"></div>
 

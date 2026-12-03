@@ -8,6 +8,7 @@
   - 后台线程渲染 + evaluate_js 进度/日志事件推送
 """
 import base64
+import io
 import json
 import os
 import sys
@@ -77,6 +78,10 @@ class Api:
         self.window = None
         self.busy = False
         self.lock = threading.Lock()
+        self._ctx_cache = {}      # 渲染上下文缓存 (path+叠加要素 -> ctx)
+        self._layer_cache = {}    # 图层全分辨率 RGBA (多图层叠加导出用)
+        self._mode_cache = {}     # 模式表缓存 (path -> modes)
+        self._map_cache = {}      # 底图/海岸线 b64 缓存
 
     # ---------------- 事件 ----------------
     def _push(self, type_, **kw):
@@ -119,7 +124,11 @@ class Api:
         return os.path.join(base or fd.OUT_ROOT, info.get("sat", "UNKNOWN"))
 
     def _prepare_ctx(self, path, info, opts, progress_task="render"):
-        """按数据源类型准备渲染上下文 (叠加要素一次性)"""
+        """按数据源类型准备渲染上下文 (叠加要素一次性), 结果按要素组合缓存"""
+        key = self._ctx_key(path, opts)
+        cached = self._ctx_cache.get(key)
+        if cached is not None:
+            return cached
         import fy2_svisr
         import fy3_mersi
         kind = info["kind"]
@@ -128,16 +137,29 @@ class Api:
         markers = opts.get("markers") or None
         geo_file = (self._load_settings().get("geo_file") or "").strip()
         if kind == "FY4":
-            return fd.prepare_context(path, do_cloud, do_map, markers)
-        if kind == "FY2":
-            return fy2_svisr.prepare_context(path, do_cloud, do_map, markers)
-        if kind == "FY3":
-            return fy3_mersi.prepare_context(path, do_cloud, do_map, markers,
-                                             geo_file=geo_file or None)
-        if kind == "GK2A":
+            ctx = fd.prepare_context(path, do_cloud, do_map, markers)
+        elif kind == "FY2":
+            ctx = fy2_svisr.prepare_context(path, do_cloud, do_map, markers)
+        elif kind == "FY3":
+            ctx = fy3_mersi.prepare_context(path, do_cloud, do_map, markers,
+                                            geo_file=geo_file or None)
+        elif kind == "GK2A":
             import gk2a_ingest
-            return gk2a_ingest.prepare_context(path, do_cloud, do_map, markers)
-        raise ValueError(f"不支持的数据源类型: {kind}")
+            ctx = gk2a_ingest.prepare_context(path, do_cloud, do_map, markers)
+        else:
+            raise ValueError(f"不支持的数据源类型: {kind}")
+        if len(self._ctx_cache) > 6:
+            self._ctx_cache.clear()
+        self._ctx_cache[key] = ctx
+        return ctx
+
+    def _ctx_key(self, path, opts):
+        mk = opts.get("markers") or None
+        if mk:
+            mk = tuple((str(m[0]), float(m[1]), float(m[2]), tuple(m[3]))
+                       for m in mk)
+        geo = (self._load_settings().get("geo_file") or "").strip()
+        return (path, bool(opts.get("cloud")), bool(opts.get("map")), geo, mk)
 
     def _render_one(self, path, info, spec, ctx, opts, progress_cb=None):
         """单张渲染, 返回 (img, meta)。spec: 'tc' / int 通道 / 'FY2:IR1' 样式已统一为 int+name"""
@@ -288,6 +310,11 @@ class Api:
                           self._push_progress("decode", f"解码 {chan}", cur, total_n))
                     img, meta = self._render_one(path, info, spec, ctx, sp_opts,
                                                  progress_cb=cb)
+                    if sp.get("cmap") and img.ndim == 2:
+                        import colormaps
+                        img = colormaps.apply(img, sp["cmap"])
+                        meta = dict(meta)
+                        meta["suffix"] += "_" + str(sp["cmap"])
                     out = fd.save_rendered(outdir, base, img, meta)
                     done += 1
                     self._push_progress("export", os.path.basename(out), i + 1, total)
@@ -322,6 +349,277 @@ class Api:
         return {"ok": True, "specs": specs + extra,
                 "composites": comp,
                 "outdir": self._resolve_outdir(path, info)}
+
+    # ---------------- 可视化数据 (标签1) ----------------
+    def mode_catalog(self, path):
+        """标签1模式表: 云图/温度/水汽/真彩色 (按数据源自适应)"""
+        try:
+            modes = self._mode_cache.get(path)
+            if modes is None:
+                info = sr.detect(path)
+                if info.get("kind") is None:
+                    return {"ok": False, "msg": "无法识别的数据源"}
+                modes = sr.mode_catalog(path, info)
+                if len(self._mode_cache) > 12:
+                    self._mode_cache.clear()
+                self._mode_cache[path] = modes
+            return {"ok": True, "modes": modes}
+        except Exception as e:
+            return {"ok": False, "msg": f"{type(e).__name__}: {e}"}
+
+    def render_mode_preview(self, path, mode, opts):
+        """标签1模式预览: mode ∈ cloud/temp/vapor/tc (纯渲染, 无叠加要素)"""
+        with self.lock:
+            if self.busy:
+                return {"ok": False, "busy": True, "msg": "任务进行中"}
+            self.busy = True
+        try:
+            info = sr.detect(path)
+            if info.get("kind") is None:
+                return {"ok": False, "msg": "无法识别的数据源"}
+            cap = self._capture_logs()
+            old = sys.stdout
+            sys.stdout = cap
+            try:
+                cmap = None
+                if mode == "tc":
+                    spec = "tc"
+                else:
+                    modes = sr.mode_catalog(path, info)
+                    m = next((x for x in modes if x["id"] == mode), None)
+                    if m is None:
+                        return {"ok": False, "msg": "当前数据源不支持该模式"}
+                    spec, cmap, label = m["spec"], mode, m["label"]
+                ctx = self._prepare_ctx(path, info, {})
+                img, meta = self._render_one(
+                    path, info, spec, ctx,
+                    {"ir_color": False, "bar": False})
+                if cmap and img.ndim == 2:
+                    import colormaps
+                    img = colormaps.apply(img, cmap)
+            finally:
+                sys.stdout = old
+            b64 = base64.b64encode(fd.image_bytes(img, max_px=1600)).decode()
+            label = (label if cmap else ("真彩色" if mode == "tc" else
+                    (meta.get("label") or "")))
+            return {"ok": True, "image": "data:image/png;base64," + b64,
+                    "meta": {"label": label, "kind": meta.get("kind"),
+                             "info": meta.get("info")}}
+        except Exception as e:
+            return {"ok": False, "msg": f"{type(e).__name__}: {e}"}
+        finally:
+            self.busy = False
+
+    # ---------------- 多帧 GIF (标签3) ----------------
+    def select_files(self):
+        res = self.window.create_file_dialog(
+            webview.OPEN_DIALOG, allow_multiple=True,
+            file_types=("气象卫星数据文件 (*.hdf;*.HDF;*.h5;*.H5;*.he5;*.HE5;*.dat;*.DAT;*.VISSR;*.pgm;*.PGM)",
+                        "所有文件 (*.*)"))
+        if res:
+            return {"ok": True, "paths": list(res)}
+        return {"ok": False}
+
+    def load_files(self, paths):
+        """批量识别 (多帧/多图层导入) → 资产列表"""
+        out = []
+        for p in paths or []:
+            try:
+                info = sr.detect(p)
+            except Exception:
+                continue
+            if info.get("kind") is None or info.get("nav_only"):
+                continue
+            out.append({"key": p, "path": p,
+                        "sat": info.get("sat") or "?",
+                        "kind": info.get("kind"),
+                        "orbit": sr.satellite_class(info.get("kind")),
+                        "stamp": info.get("stamp") or "",
+                        "size_mb": info.get("size_mb")})
+        out.sort(key=lambda a: a["stamp"])
+        return {"ok": True, "assets": out}
+
+    def build_gif(self, paths, spec, cmap, delay_ms, outdir=None):
+        """多帧 GIF: 后台线程逐帧渲染 → 编码; 事件 gif_frame/gif_done"""
+        with self.lock:
+            if self.busy:
+                return {"ok": False, "busy": True, "msg": "任务进行中"}
+            self.busy = True
+        threading.Thread(target=self._gif_job, daemon=True,
+                         args=(paths, spec, cmap, delay_ms, outdir)).start()
+        return {"ok": True}
+
+    def _gif_job(self, paths, spec, cmap, delay_ms, outdir):
+        import gif_build
+        done = 0
+        try:
+            paths = sorted(paths or [], key=lambda p: (sr.detect(p).get("stamp") or ""))
+            if not paths:
+                raise ValueError("无有效文件")
+            cap = self._capture_logs()
+            old = sys.stdout
+            sys.stdout = cap
+            frames = []
+            try:
+                total = len(paths)
+                for i, p in enumerate(paths):
+                    info = sr.detect(p)
+                    ctx = self._prepare_ctx(p, info, {})
+                    img, meta = self._render_one(
+                        p, info, spec, ctx, {"ir_color": False, "bar": False})
+                    if cmap and cmap not in ("gray", None) and img.ndim == 2:
+                        import colormaps
+                        img = colormaps.apply(img, cmap)
+                    fr = gif_build.frame_png(img, max_px=1400)
+                    frames.append(fr)
+                    done += 1
+                    self._push_progress("gif", f"帧 {i + 1}/{total}", i + 1, total)
+                    pv = fr.copy()
+                    pv.thumbnail((720, 720))
+                    buf = io.BytesIO()
+                    pv.save(buf, "PNG")
+                    b64 = base64.b64encode(buf.getvalue()).decode()
+                    self._push("gif_frame", index=i, total=total,
+                               image="data:image/png;base64," + b64)
+            finally:
+                sys.stdout = old
+            base = os.path.basename(paths[0]).split(".")[0]
+            n = os.path.basename(paths[-1]).split(".")[0]
+            outdir = outdir or self._resolve_outdir(paths[0],
+                                                    sr.detect(paths[0]))
+            out_path = os.path.join(outdir, f"{base}_to_{n}_gif.gif")
+            gif_build.encode_gif(frames, out_path, delay_ms or 300)
+            self._push("gif_done", ok=True, path=out_path, frames=len(frames))
+            self._push_log(f"GIF 已生成 ({len(frames)} 帧) -> {out_path}")
+        except Exception as e:
+            self._push_log(f"!! GIF 生成中断: {type(e).__name__}: {e}")
+            self._push("gif_done", ok=False, msg=f"{type(e).__name__}: {e}",
+                       frames=done)
+        finally:
+            self.busy = False
+
+    # ---------------- 多图层叠加 (标签4) ----------------
+    def map_base(self):
+        """全球深色底图 (缓存)"""
+        if "base" not in self._map_cache:
+            import map_composite as mc
+            b64 = base64.b64encode(fd.image_bytes(mc.base_map())).decode()
+            self._map_cache["base"] = "data:image/png;base64," + b64
+        return {"ok": True, "image": self._map_cache["base"],
+                "size": [2048, 1024]}
+
+    def map_coast(self, show_borders=True, show_grid=True):
+        """海岸线/国界/经纬网透明叠加层 (缓存)"""
+        key = ("coast", bool(show_borders), bool(show_grid))
+        if key not in self._map_cache:
+            import map_composite as mc
+            b64 = base64.b64encode(
+                fd.image_bytes(mc.coastline_layer(key[1], key[2]))).decode()
+            self._map_cache[key] = "data:image/png;base64," + b64
+        return {"ok": True, "image": self._map_cache[key]}
+
+    def flatten_layer(self, path, spec, mode, opts):
+        """单图层拉平: 返回层图 b64 + 经纬包围盒 (全分辨率缓存供导出)"""
+        with self.lock:
+            if self.busy:
+                return {"ok": False, "busy": True, "msg": "任务进行中"}
+            self.busy = True
+        try:
+            import map_composite as mc
+            info = sr.detect(path)
+            kind = info["kind"]
+            if kind is None:
+                return {"ok": False, "msg": "无法识别的数据源"}
+            cap = self._capture_logs()
+            old = sys.stdout
+            sys.stdout = cap
+            try:
+                ctx = self._prepare_ctx(path, info,
+                                        {"map": True, "cloud": False,
+                                         "markers": None})
+                if kind == "FY3":
+                    geo_file = (self._load_settings().get("geo_file")
+                                or "").strip() or None
+                    tile, bounds, meta = mc.flatten_fy3(path, spec, mode,
+                                                        ctx, geo_file)
+                else:
+                    tile, bounds, meta = mc.flatten_geo(kind, path, spec,
+                                                        mode, ctx)
+            finally:
+                sys.stdout = old
+            key = f"{path}|{spec}|{mode}"
+            self._layer_cache[key] = (tile, bounds)
+            if len(self._layer_cache) > 16:
+                self._layer_cache.pop(next(iter(self._layer_cache)))
+            b64 = base64.b64encode(fd.image_bytes(tile)).decode()
+            return {"ok": True, "key": key,
+                    "image": "data:image/png;base64," + b64,
+                    "bounds": bounds,
+                    "meta": {"sat": info.get("sat"), "stamp": info.get("stamp"),
+                             "kind": kind,
+                             "label": meta.get("label")}}
+        except Exception as e:
+            return {"ok": False, "msg": f"{type(e).__name__}: {e}"}
+        finally:
+            self.busy = False
+
+    def export_layers(self, order, outdir=None, show_coast=True,
+                      show_borders=True, show_grid=True):
+        """按 z 序 (低→高) 合成可见图层 + 海岸线 → 全分辨率 PNG (后台)"""
+        with self.lock:
+            if self.busy:
+                return {"ok": False, "busy": True, "msg": "任务进行中"}
+            self.busy = True
+        threading.Thread(target=self._layers_export_job, daemon=True,
+                         args=(order, outdir, show_coast, show_borders,
+                               show_grid)).start()
+        return {"ok": True}
+
+    def _layers_export_job(self, order, outdir, show_coast, show_borders,
+                           show_grid):
+        import map_composite as mc
+        try:
+            cap = self._capture_logs()
+            old = sys.stdout
+            sys.stdout = cap
+            try:
+                layers = []
+                for k in order:
+                    if k not in self._layer_cache:
+                        continue
+                    tile, bounds = self._layer_cache[k]
+                    x = int(bounds.get("px0") or 0)
+                    y = int(bounds.get("py0") or 0)
+                    layers.append((tile, x, y))
+                if not layers:
+                    raise ValueError("无可见图层")
+                coast = (mc.coastline_layer(show_borders, show_grid)
+                         if show_coast else None)
+                comp = mc.compose_stack(layers, coast)
+                outdir = outdir or fd.OUT_ROOT
+                os.makedirs(outdir, exist_ok=True)
+                out = os.path.join(outdir, f"layers_composite_{len(imgs)}.png")
+                fd._save_rgb(out, comp)
+                self._push_progress("export", os.path.basename(out), 1, 1)
+                self._push_log(f"图层合成 -> {out}")
+            finally:
+                sys.stdout = old
+            self._push("export_done", ok=True, done=1, failed=[],
+                       outdir=outdir, total=1)
+        except Exception as e:
+            self._push_log(f"!! 图层合成中断: {type(e).__name__}: {e}")
+            self._push("export_done", ok=False, done=0, failed=[],
+                       msg=str(e), total=1)
+        finally:
+            self.busy = False
+
+    # ---------------- 单图导出 (顶部导出按钮) ----------------
+    def export_single(self, path, spec, opts, cmap=None, outdir=None):
+        """导出当前预览 spec 全分辨率单图 (支持模式色表)"""
+        sp = {"spec": spec}
+        if cmap and cmap != "gray":
+            sp["cmap"] = cmap
+        return self.export_batch(path, [sp], opts, outdir)
 
     # ---------------- 标点 ----------------
     def get_markers(self):

@@ -176,7 +176,13 @@ def channel_catalog(path, info=None):
                 if not f or f in seen or not os.path.isfile(f):
                     continue
                 seen.add(f)
-                wave = info.get("wave") if info else ""
+                wave = str(im.get("wave") or "")
+                if not wave:                    # 从名称/文件名推断中心波长 (IR105→10.5μm)
+                    mw = re.search(r"(IR|WV|SW|NR)(\d{3})",
+                                   str(im.get("name") or "") + "_"
+                                   + os.path.basename(f))
+                    if mw:
+                        wave = f"{int(mw.group(2)) / 10:.2f}".rstrip("0").rstrip(".")
                 cat.append({"num": len(cat) + 1, "name": im.get("name") or "IMG",
                             "label": f"GK-2A {im.get('name')}", "file": f,
                             "wave": wave, "ir": bool(wave), "desc": "LRIT 已解码图像"})
