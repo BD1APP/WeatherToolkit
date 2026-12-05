@@ -13,9 +13,10 @@ const state = {
   markers: [], cities: [],
   exporting: false, rendering: false, logCount: 0,
   /* 标签1 */
-  viz: { modes: [], mode: null, file: null },
+  viz: { modes: [], mode: null, file: null, map: true },
   /* 标签3 */
-  frames: { assets: [], spec: null, timer: null, frames: [], idx: 0 },
+  frames: { assets: [], spec: null, timer: null, frames: [], idx: 0,
+            playing: false, rendering: false },
   /* 标签4 */
   layers: {
     assets: [],                 // {key,sat,kind,orbit,stamp,size_mb}
@@ -118,7 +119,7 @@ function makeViewer(vpId, imgId, opts = {}) {
   return Object.assign(v, { apply, fit, fitScale });
 }
 
-/* 地图世界视口 (底图固定 2048×1024, 变换整个 world) */
+/* 地图世界视口 (底图固定 2048×1024, 变换整个世界; cover 模式: 最小缩放仍占满视口) */
 function makeWorldViewer(vpId, worldId) {
   const vp = $(vpId), world = $(worldId);
   const w = { vp, world, zoom: 1, panx: 0, pany: 0, s0: 0.2 };
@@ -128,18 +129,18 @@ function makeWorldViewer(vpId, worldId) {
   }
   function fitWorld() {
     if (!vp.clientWidth) return;
-    w.s0 = Math.min(vp.clientWidth / MAP_W, vp.clientHeight / MAP_H);
-    w.zoom = 1; w.panx = (vp.clientWidth - MAP_W * w.s0) / 2;
+    w.s0 = Math.max(vp.clientWidth / MAP_W, vp.clientHeight / MAP_H);  // cover
+    w.zoom = 1;
+    w.panx = (vp.clientWidth - MAP_W * w.s0) / 2;
     w.pany = (vp.clientHeight - MAP_H * w.s0) / 2;
     apply();
   }
-  function fitScale() { return Math.min(1, 0.9 / Math.max(w.s0 * w.zoom, 1e-6)); }
   function focusRect(x0, y0, x1, y1) {
-    /* 世界像素矩形 → 聚焦 (transform-origin: 0 0) */
+    /* 世界像素矩形 → 聚焦 (transform-origin: 0 0; 最小不低于 cover) */
     if (!vp.clientWidth || x1 <= x0 || y1 <= y0) return fitWorld();
     let z = Math.min(vp.clientWidth / ((x1 - x0) * w.s0),
                      vp.clientHeight / ((y1 - y0) * w.s0), 24);
-    z = Math.max(z, 0.2);
+    z = Math.max(z, 1);
     const cx = (x0 + x1) / 2 * w.s0, cy = (y0 + y1) / 2 * w.s0;
     w.zoom = z;
     w.panx = vp.clientWidth / 2 - cx * z;
@@ -149,7 +150,7 @@ function makeWorldViewer(vpId, worldId) {
   vp.addEventListener("wheel", (e) => {
     e.preventDefault();
     const f = e.deltaY < 0 ? 1.15 : 1 / 1.15;
-    const nz = Math.min(24, Math.max(0.2, w.zoom * f));
+    const nz = Math.min(24, Math.max(1, w.zoom * f));   // 下限 = cover
     const r = vp.getBoundingClientRect();
     const cx = e.clientX - r.left, cy = e.clientY - r.top;
     const ox = (cx - w.panx) / w.zoom, oy = (cy - w.pany) / w.zoom;
@@ -189,9 +190,13 @@ document.querySelectorAll("#tabbar .tab").forEach((t) =>
 
 /* ================= 标签1 可视化数据 ================= */
 function vizInit() {
-  viewers.viz = makeViewer("viz-viewport", "viz-img",
-                           { zoomEl: null });
+  viewers.viz = makeViewer("viz-viewport", "viz-img", { zoomEl: null });
   $("btn-viz-fit").addEventListener("click", () => viewers.viz.fit());
+  $("btn-viz-map").addEventListener("click", () => {
+    state.viz.map = !state.viz.map;
+    $("btn-viz-map").classList.toggle("active", state.viz.map);
+    if (state.viz.file) vizRender(state.viz.mode);
+  });
   $("btn-viz-import").addEventListener("click", () => pickAndLoad(null, true));
 }
 async function vizLoadCatalog(path) {
@@ -223,7 +228,8 @@ async function vizRender(mode) {
   state.viz.mode = mode;
   setStatus(`渲染 ${modeLabel(mode)}…`, true);
   $("viz-info").textContent = `渲染 ${modeLabel(mode)}…`;
-  const res = await call(() => api().render_mode_preview(path, mode, {}));
+  const res = await call(() => api().render_mode_preview(
+    path, mode, { map: state.viz.map !== false }));
   if (res && res.ok) {
     $("viz-img").src = res.image;
     $("viz-img").style.display = "block";
@@ -281,6 +287,7 @@ function singleInit() {
     await runExport(specs);
   });
   $("btn-export-all").addEventListener("click", exportAll);
+  $("btn-export-side").addEventListener("click", exportCurrentPreview);
 }
 function bindOpt(id, key, after) {
   $(id).addEventListener("change", (e) => {
@@ -549,7 +556,8 @@ $("btn-add-mk").addEventListener("click", async () => {
 function updateButtons() {
   const has = !!state.file;
   $("btn-export-all").disabled = !has || state.exporting;
-  $("btn-export-top").disabled = !has && state.tab !== "layers";
+  $("btn-export-side").disabled = !has || state.previewSpec == null;
+  $("btn-export-top").disabled = false;
   updateSelectedCount();
 }
 async function exportAll() {
@@ -587,47 +595,43 @@ function finishExport(summary) {
 }
 
 /* 顶部导出按钮: 按标签分派 */
-$("btn-export-top").addEventListener("click", async () => {
+$("btn-export-top").addEventListener("click", () => {
   if (state.tab === "viz") {
     if (!state.viz.file || state.exporting) return;
     const m = state.viz.modes.find((x) => x.id === state.viz.mode);
     if (!m) return;
-    const res = await call(() =>
-      api().export_single(state.viz.file, m.spec,
-                          { ir_color: false, bar: false }, m.id));
-    if (res && !res.ok && res.msg) toast(res.msg, "err");
-    else setEP("导出当前视图", 0, 1);
+    call(() => api().export_single(state.viz.file, m.spec,
+                                   { ir_color: false, bar: false }, null))
+      .then((res) => {
+        if (res && !res.ok && res.msg) toast(res.msg, "err");
+        else setEP("导出当前视图", 0, 1);
+      });
   } else if (state.tab === "single") {
-    if (!state.file || state.previewSpec == null) {
-      toast("请先渲染一个通道预览", "err");
-      return;
-    }
-    const res = await call(() =>
-      api().export_single(state.file, state.previewSpec, buildOpts(), null));
-    if (res && !res.ok && res.msg) toast(res.msg, "err");
-    else setEP("导出当前通道", 0, 1);
+    exportCurrentPreview();
   } else if (state.tab === "frames") {
-    $("btn-frames-gif").click();
+    framesGif();
   } else if (state.tab === "layers") {
-    const L = state.layers;
-    const visible = [...L.layers.values()].filter((l) => l.visible);
-    if (!visible.length) { toast("请先勾选至少一个图层", "err"); return; }
-    const order = visible
-      .sort((a, b) => (a.stamp < b.stamp ? -1 : 1))
-      .map((l) => l.key);
-    const res = await call(() => api().export_layers(
-      order, $("outdir").value.trim() || null,
-      $("opt-coast").checked, true, $("opt-grat").checked));
-    if (res && res.ok) setEP("图层合成", 0, 1);
-    else if (res && res.msg) toast(res.msg, "err");
+    exportLayers();
   }
 });
+function exportCurrentPreview() {
+  if (!state.file || state.previewSpec == null) {
+    toast("请先渲染一个通道预览", "err");
+    return;
+  }
+  call(() => api().export_single(state.file, state.previewSpec,
+                                 buildOpts(), null)).then((res) => {
+    if (res && !res.ok && res.msg) toast(res.msg, "err");
+    else setEP("导出当前通道", 0, 1);
+  });
+}
 
 /* ================= 标签3 多帧连续 ================= */
 function framesInit() {
   $("btn-frames-import").addEventListener("click", framesImport);
   $("btn-frames-preview").addEventListener("click", framesPreview);
   $("btn-frames-gif").addEventListener("click", framesGif);
+  $("btn-frames-pause").addEventListener("click", framesTogglePause);
 }
 async function framesImport() {
   const res = await call(() => api().select_files());
@@ -641,8 +645,11 @@ async function framesImport() {
   state.frames.assets = assets;
   state.frames.frames = [];
   stopFramesAnim();
+  $("btn-frames-pause").classList.add("hidden");
   renderFramesList();
   await framesLoadChannels();
+  /* 导入后立即渲染帧并自动播放 */
+  framesPreview();
 }
 function renderFramesList() {
   const box = $("frames-list");
@@ -655,11 +662,28 @@ function renderFramesList() {
     no.textContent = String(i + 1).padStart(2, "0");
     const nm = document.createElement("span");
     nm.className = "asset-name";
-    nm.textContent = `${a.sat} ${a.stamp}`;
-    const sz = document.createElement("span");
-    sz.className = "asset-sub";
-    sz.textContent = `${a.size_mb}MB`;
-    row.append(no, nm, sz);
+    const t1 = document.createElement("span");
+    t1.textContent = `${a.sat} ${a.stamp}`;
+    const t2 = document.createElement("span");
+    t2.className = "asset-sub";
+    t2.textContent = `${a.size_mb}MB`;
+    nm.append(t1, t2);
+    const del = document.createElement("button");
+    del.className = "asset-del";
+    del.textContent = "×";
+    del.title = "移除该文件";
+    del.addEventListener("click", () => {
+      state.frames.assets.splice(i, 1);
+      state.frames.frames = [];
+      stopFramesAnim();
+      $("btn-frames-pause").classList.add("hidden");
+      $("frames-img").style.display = "none";
+      $("frames-empty").classList.remove("hidden");
+      $("frames-info").textContent = "就绪";
+      renderFramesList();
+      framesLoadChannels();
+    });
+    row.append(no, nm, del);
     box.appendChild(row);
   });
   $("btn-frames-preview").disabled = !state.frames.assets.length;
@@ -667,7 +691,7 @@ function renderFramesList() {
 }
 async function framesLoadChannels() {
   const first = state.frames.assets[0];
-  if (!first) return;
+  if (!first) { $("frame-channel").textContent = ""; return; }
   const res = await call(() => api().load_file(first.key));
   if (!res || !res.ok) return;
   const sel = $("frame-channel");
@@ -683,37 +707,71 @@ async function framesLoadChannels() {
   if (defaultNum == null && res.channels.length) defaultNum = res.channels[0].num;
   if (defaultNum != null) sel.value = String(defaultNum);
 }
+/* 渲染帧 → 逐帧到达后自动播放 */
+function framesPreview() {
+  const paths = state.frames.assets.map((a) => a.key);
+  if (!paths.length || state.frames.rendering) return;
+  stopFramesAnim();
+  state.frames.frames = [];
+  state.frames.rendering = true;
+  $("btn-frames-preview").textContent = "渲染帧中…";
+  $("btn-frames-preview").disabled = true;
+  $("frames-info").textContent = "帧渲染中…";
+  call(() => api().render_frames(paths, Number($("frame-channel").value),
+                                 null, Number($("frame-delay").value) || 300));
+}
+function framesStartPlay() {
+  const F = state.frames;
+  if (!F.frames.length) return;
+  $("frames-img").style.display = "block";
+  $("frames-empty").classList.add("hidden");
+  $("btn-frames-pause").classList.remove("hidden");
+  $("btn-frames-pause").textContent = "⏸";
+  F.playing = true;
+  if (F.timer) clearInterval(F.timer);
+  F.timer = setInterval(() => {
+    F.idx = (F.idx + 1) % F.frames.length;
+    $("frames-img").src = F.frames[F.idx];
+    $("frames-info").textContent =
+      `帧 ${F.idx + 1}/${F.frames.length} · ${Math.max(50, Number($("frame-delay").value) || 300)}ms`;
+  }, Math.max(50, Number($("frame-delay").value) || 300));
+}
 function stopFramesAnim() {
   if (state.frames.timer) {
     clearInterval(state.frames.timer);
     state.frames.timer = null;
   }
+  state.frames.playing = false;
 }
-function framesPreview() {
-  if (!state.frames.frames.length) { toast("请先生成 GIF (预览使用其帧缓存)", "err"); return; }
-  stopFramesAnim();
-  $("frames-img").style.display = "block";
-  $("frames-empty").classList.add("hidden");
-  state.frames.idx = 0;
-  $("frames-img").src = state.frames.frames[0];
-  const delay = Math.max(50, Number($("frame-delay").value) || 300);
-  state.frames.timer = setInterval(() => {
-    state.frames.idx = (state.frames.idx + 1) % state.frames.frames.length;
-    $("frames-img").src = state.frames.frames[state.frames.idx];
-    $("frames-info").textContent =
-      `帧 ${state.frames.idx + 1}/${state.frames.frames.length} · ${delay}ms`;
-  }, delay);
+function framesTogglePause() {
+  const F = state.frames;
+  if (!F.frames.length) return;
+  if (F.playing) {
+    stopFramesAnim();
+    $("btn-frames-pause").textContent = "▶";
+    $("frames-info").textContent = `已暂停 (帧 ${F.idx + 1}/${F.frames.length})`;
+  } else {
+    framesStartPlay();
+  }
 }
-function framesGif() {
+async function framesGif() {
   const paths = state.frames.assets.map((a) => a.key);
-  if (!paths.length) return;
+  if (!paths.length || state.frames.rendering) {
+    if (state.frames.rendering) toast("帧渲染中, 请稍候", "err");
+    return;
+  }
   const spec = Number($("frame-channel").value) || null;
   if (spec == null) { toast("请选择渲染通道", "err"); return; }
+  const first = state.frames.assets[0];
+  const last = state.frames.assets[state.frames.assets.length - 1];
+  const defName = `${(first.sat || "frames").replace(/[^\\w-]/g, "")}_${first.stamp}_${last.stamp}.gif`;
+  const sv = await call(() => api().select_save_file(defName));
+  if (!sv || !sv.ok) return;                       // 用户取消
   setEP("GIF 组帧", 0, paths.length);
   setStatus("GIF 生成中…", true);
   call(() => api().build_gif(paths, spec, null,
                              Number($("frame-delay").value) || 300,
-                             $("outdir").value.trim() || null));
+                             sv.path));
 }
 
 /* ================= 标签4 多图层叠加 ================= */
@@ -721,11 +779,24 @@ let _layerQueue = Promise.resolve();
 function layersInit() {
   viewers.map = makeWorldViewer("map-viewport", "map-world");
   $("btn-layers-import").addEventListener("click", layersImport);
+  $("btn-layers-export").addEventListener("click", exportLayers);
   $("opt-coast").addEventListener("change", reloadCoast);
   $("opt-grat").addEventListener("change", reloadCoast);
   document.addEventListener("click", () => hideCtxMenu());
   window.addEventListener("blur", hideCtxMenu);
-  initBaseMap();
+}
+async function exportLayers() {
+  const L = state.layers;
+  const visible = [...L.layers.values()].filter((l) => l.visible);
+  if (!visible.length) { toast("请先勾选至少一个图层", "err"); return; }
+  const order = visible
+    .sort((a, b) => (a.stamp < b.stamp ? -1 : 1))
+    .map((l) => l.key);
+  const res = await call(() => api().export_layers(
+    order, $("outdir").value.trim() || null,
+    $("opt-coast").checked, true, $("opt-grat").checked));
+  if (res && res.ok) setEP("图层合成", 0, 1);
+  else if (res && res.msg) toast(res.msg, "err");
 }
 async function initBaseMap() {
   const res = await call(() => api().map_base());
@@ -786,7 +857,12 @@ function renderAssetList() {
     const orbitTag = document.createElement("span");
     orbitTag.className = "asset-orbit" + (a.orbit === "GEO" ? " geo" : "");
     orbitTag.textContent = a.orbit;
-    row.append(cb, nm, orbitTag, badge);
+    const del = document.createElement("button");
+    del.className = "asset-del";
+    del.textContent = "×";
+    del.title = "移除该素材";
+    del.addEventListener("click", () => deleteAsset(a));
+    row.append(cb, nm, orbitTag, badge, del);
     row.addEventListener("contextmenu", (e) => {
       e.preventDefault();
       showCtxMenu(e, a, row);
@@ -794,6 +870,16 @@ function renderAssetList() {
     a.rowEl = row;
     box.appendChild(row);
   });
+}
+function deleteAsset(asset) {
+  const L = state.layers;
+  const lyr = L.layers.get(asset.key);
+  if (lyr) removeLayerImgs(lyr);
+  L.layers.delete(asset.key);
+  L.assets = L.assets.filter((x) => x.key !== asset.key);
+  renderAssetList();
+  focusVisible();
+  toast("素材已移除", "");
 }
 async function toggleLayer(asset, on, cb) {
   const L = state.layers;
@@ -804,7 +890,7 @@ async function toggleLayer(asset, on, cb) {
         const lyr = L.layers.get(other.key);
         if (lyr && lyr.visible) {
           lyr.visible = false;
-          if (lyr.imgEl) lyr.imgEl.remove();
+          removeLayerImgs(lyr);
           if (other.rowEl) other.rowEl.classList.remove("checked");
           const oc = other.rowEl && other.rowEl.querySelector(".cb");
           if (oc) oc.checked = false;
@@ -819,7 +905,7 @@ async function toggleLayer(asset, on, cb) {
       lyr = {
         key: asset.key, sat: asset.sat, stamp: asset.stamp,
         spec: null, mode: layerMode(), visible: true, busy: false,
-        badgeText: "推荐", imgEl: null, bounds: null,
+        badgeText: "推荐", imgEls: [], segs: [],
       };
       L.layers.set(asset.key, lyr);
     }
@@ -829,7 +915,7 @@ async function toggleLayer(asset, on, cb) {
   } else {
     if (lyr) {
       lyr.visible = false;
-      if (lyr.imgEl) lyr.imgEl.remove();
+      removeLayerImgs(lyr);
     }
     asset.rowEl.classList.remove("checked");
   }
@@ -843,23 +929,27 @@ function queueFlatten(asset, lyr) {
       api().flatten_layer(asset.key, lyr.spec, lyr.mode, {}));
     lyr.busy = false;
     if (res && res.ok) {
-      lyr.bounds = res.bounds;
+      (lyr.imgEls || []).forEach((el) => el.remove());
+      lyr.imgEls = [];
+      lyr.segs = res.segments || [];
       lyr.badgeText = res.meta.label || lyr.badgeText;
-      const old = lyr.imgEl;
-      if (old) old.remove();
-      const img = document.createElement("img");
-      img.className = "map-img";
-      img.src = res.image;
-      img.dataset.key = lyr.key;
-      lyr.imgEl = img;
-      $("map-layers").appendChild(img);
-      positionLayer(lyr);
+      for (const seg of lyr.segs) {
+        const img = document.createElement("img");
+        img.className = "map-img";
+        img.src = seg.image;
+        img.dataset.key = lyr.key;
+        $("map-layers").appendChild(img);
+        lyr.imgEls.push(img);
+        positionSegment(img, seg.bounds);
+      }
       restackLayers();
       renderAssetList();
       focusVisible();
       setStatus("图层就绪", false);
     } else {
       lyr.visible = false;
+      (lyr.imgEls || []).forEach((el) => el.remove());
+      lyr.imgEls = [];
       if (asset.rowEl) {
         asset.rowEl.classList.remove("checked");
         const cbx = asset.rowEl.querySelector(".cb");
@@ -870,8 +960,8 @@ function queueFlatten(asset, lyr) {
     }
   }).catch(() => {});
 }
-function layerPxRect(lyr) {
-  const b = lyr.bounds;
+function layerPxRect(bounds) {
+  const b = bounds;
   if (!b) return null;
   if (b.px0 != null) {
     return { x0: b.px0, y0: b.py0, x1: b.px1, y1: b.py1 };
@@ -882,26 +972,37 @@ function layerPxRect(lyr) {
   const y1 = (90 - b.lat0) / 180 * MAP_H;
   return { x0, y0, x1, y1 };
 }
-function positionLayer(lyr) {
-  const r = layerPxRect(lyr);
-  if (!r || !lyr.imgEl) return;
-  lyr.imgEl.style.left = (r.x0 / MAP_W * 100) + "%";
-  lyr.imgEl.style.top = (r.y0 / MAP_H * 100) + "%";
-  lyr.imgEl.style.width = ((r.x1 - r.x0) / MAP_W * 100) + "%";
-  lyr.imgEl.style.height = ((r.y1 - r.y0) / MAP_H * 100) + "%";
+function positionSegment(img, bounds) {
+  const r = layerPxRect(bounds);
+  if (!r) return;
+  img.style.left = (r.x0 / MAP_W * 100) + "%";
+  img.style.top = (r.y0 / MAP_H * 100) + "%";
+  img.style.width = ((r.x1 - r.x0) / MAP_W * 100) + "%";
+  img.style.height = ((r.y1 - r.y0) / MAP_H * 100) + "%";
+}
+function removeLayerImgs(lyr) {
+  (lyr.imgEls || []).forEach((el) => el.remove());
+  lyr.imgEls = [];
 }
 function restackLayers() {
   /* 层序: 观测时间新→旧 从高到低 (zIndex 越大越靠上) */
   const L = state.layers;
   const arr = [...L.layers.values()].filter((l) => l.visible)
     .sort((a, b) => (a.stamp > b.stamp ? 1 : -1));
-  arr.forEach((l, i) => { if (l.imgEl) l.imgEl.style.zIndex = i + 1; });
+  arr.forEach((l, i) => {
+    (l.imgEls || []).forEach((el) => { el.style.zIndex = i + 1; });
+  });
 }
 function focusVisible() {
   const L = state.layers;
-  const rects = [...L.layers.values()]
-    .filter((l) => l.visible && l.imgEl)
-    .map(layerPxRect).filter(Boolean);
+  const rects = [];
+  for (const l of L.layers.values()) {
+    if (!l.visible) continue;
+    for (const seg of (l.segs || [])) {
+      const r = layerPxRect(seg.bounds);
+      if (r) rects.push(r);
+    }
+  }
   if (!rects.length) { viewers.map.fitWorld(); return; }
   const x0 = Math.min(...rects.map((r) => r.x0));
   const y0 = Math.min(...rects.map((r) => r.y0));
@@ -952,7 +1053,7 @@ async function showCtxMenu(e, asset, row) {
       if (!l2) {
         l2 = { key: asset.key, sat: asset.sat, stamp: asset.stamp,
                spec: c.num, mode: "gray", visible: true, busy: false,
-               badgeText: c.label, imgEl: null, bounds: null };
+               badgeText: c.label, imgEls: [], segs: [] };
         L.layers.set(asset.key, l2);
         if (asset.rowEl) asset.rowEl.classList.add("checked");
         if (asset.orbit === "GEO") uncheckOtherGEO(asset);
@@ -980,7 +1081,7 @@ function uncheckOtherGEO(asset) {
       const lyr = L.layers.get(other.key);
       if (lyr && lyr.visible) {
         lyr.visible = false;
-        if (lyr.imgEl) lyr.imgEl.remove();
+        removeLayerImgs(lyr);
         if (other.rowEl) {
           other.rowEl.classList.remove("checked");
           const oc = other.rowEl.querySelector(".cb");
@@ -1058,21 +1159,38 @@ window.App = {
         break;
       case "gif_frame":
         state.frames.frames[p.index] = p.image;
-        if (state.tab === "frames" && p.index === 0) {
-          stopFramesAnim();
-          $("frames-img").src = p.image;
-          $("frames-img").style.display = "block";
-          $("frames-empty").classList.add("hidden");
+        if (state.tab === "frames") {
+          if (p.index === 0) {
+            $("frames-img").src = p.image;
+            $("frames-img").style.display = "block";
+            $("frames-empty").classList.add("hidden");
+            if (!state.frames.playing) framesStartPlay();   // 首帧到达即自动播放
+          }
+          $("frames-info").textContent = `帧渲染中 ${p.index + 1}/${p.total}…`;
         }
         break;
       case "gif_done":
-        hideEP();
-        setStatus("就绪", false);
-        if (p.ok) {
-          toast(`GIF 已生成 (${p.frames} 帧)`, "ok");
-          $("frames-info").textContent = `GIF 完成: ${p.path.split("\\").pop()}`;
+        if (p.preview) {
+          state.frames.rendering = false;
+          $("btn-frames-preview").textContent = "重新渲染帧";
+          $("btn-frames-preview").disabled = !state.frames.assets.length;
+          setStatus("就绪", false);
+          if (p.ok) {
+            if (!state.frames.playing) framesStartPlay();
+            toast(`帧渲染完成 (${p.frames} 帧)`, "ok");
+          } else {
+            toast("帧渲染失败: " + (p.msg || "未知错误"), "err");
+            $("frames-info").textContent = "渲染失败";
+          }
         } else {
-          toast("GIF 失败: " + (p.msg || "未知错误"), "err");
+          hideEP();
+          setStatus("就绪", false);
+          if (p.ok) {
+            toast(`GIF 已生成 (${p.frames} 帧)`, "ok");
+            $("frames-info").textContent = `GIF 完成: ${String(p.path).split("\\").pop()}`;
+          } else {
+            toast("GIF 失败: " + (p.msg || "未知错误"), "err");
+          }
         }
         break;
     }
@@ -1083,6 +1201,7 @@ window.App = {
 function waitApi(attempt = 0) {
   if (window.pywebview && window.pywebview.api) {
     loadSettings();
+    initBaseMap();       // 桥就绪后再加载底图/海岸线 (修复叠加需手动开关)
     return;
   }
   if (attempt < 100) setTimeout(() => waitApi(attempt + 1), 100);
@@ -1090,6 +1209,7 @@ function waitApi(attempt = 0) {
 }
 window.addEventListener("DOMContentLoaded", () => {
   viewers.single = makeViewer("viewport", "preview-img", {});
+  singleInit();          // 单帧绘制标签绑定 (原版遗漏导致整页无效)
   vizInit();
   framesInit();
   layersInit();

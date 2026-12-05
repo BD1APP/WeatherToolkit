@@ -83,39 +83,123 @@ def _sample(img, col, row, ok):
     return out, _bounds_of(lon_v, lat_v)
 
 
+_SS = 2          # 图层局部超采样倍率 (相对全球 2048 画布, 提升预览/导出清晰度)
+
+
 def _wrap_lon(lon_grid, lon0):
     """经度卷绕到星下点 ±180° (避免全球网格采样到错误盘内容)"""
     return ((lon_grid - lon0 + 180.0) % 360.0 - 180.0) + lon0
 
 
-def flatten_geo(kind, path, spec, mode, ctx):
-    """GEO 圆盘 → 全球拉平层。ctx 为含几何键的完整渲染上下文"""
+def _disk_proj(kind, path, ctx, meta, N):
+    """返回 (投影闭包 proj(lon,lat)->(col,row,vis), lon0)。N = 盘图行数"""
     if kind == "FY4":
-        img, meta = _render_disk(kind, path, spec, mode, ctx)
-        H, dth, lon0 = fd.get_geom(path)
-        col, row, vis = fd.geo_to_px(_wrap_lon(LON_GRID, lon0), LAT_GRID, H, dth,
-                                     img.shape[0], lon0)
-        return (*_sample(img, col, row, vis), meta)
+        geom = ctx.get("geom") or fd.get_geom(path)
+        H, dth, lon0 = geom
+        return (lambda lon, lat: fd.geo_to_px(lon, lat, H, dth, N, lon0)), lon0
     if kind == "FY2":
         import fy2_svisr as f2
-        img, meta = _render_disk(kind, path, spec, mode, ctx)
         hdr = ctx.get("geom_fy2")
         if hdr is None:
             hdr = (f2.nom_read_header(path) if f2._is_nom_hdf(path)
                    else f2.read_header(path))
         H, dth, row0, col0, lon0 = f2.geom_of(hdr, meta["name"],
                                               nom=bool(ctx.get("nom")))
-        col, row, vis = f2.geo_to_px_fy2(_wrap_lon(LON_GRID, lon0), LAT_GRID,
-                                         H, dth, row0, col0, lon0)
-        return (*_sample(img, col, row, vis), meta)
+        return (lambda lon, lat: f2.geo_to_px_fy2(lon, lat, H, dth,
+                                                  row0, col0, lon0)), lon0
     if kind == "GK2A":
         import gk2a_ingest as gk
-        img, meta = _render_disk(kind, path, spec, mode, ctx)
-        lon0 = (ctx["proj"] or {}).get("lon0") or 128.2
-        col, row, vis = gk.ll_to_px_gk2a(_wrap_lon(LON_GRID, lon0), LAT_GRID,
-                                         ctx["proj"])
-        return (*_sample(img, col, row, vis), meta)
+        proj = ctx.get("proj")
+        lon0 = (proj or {}).get("lon0") or 128.2
+        if proj is None:
+            prod = gk.load_product(path)
+            proj = prod.get("proj")
+            lon0 = (proj or {}).get("lon0") or 128.2
+        return (lambda lon, lat: gk.ll_to_px_gk2a(lon, lat, proj)), lon0
     raise ValueError(f"{kind} 不是静止卫星圆盘数据")
+
+
+def flatten_geo(kind, path, spec, mode, ctx):
+    """GEO 圆盘 → 全球拉平层 (两遍: 粗算可见包围盒 → 本地 _SS× 网格采样)
+
+    圆盘远端 limb 跨 ±180° 经线时返回两段 (主段 + 卷绕段), 每段自带包围盒。
+    返回 [(tile_rgba, bounds, meta), ...]
+    """
+    img, meta = _render_disk(kind, path, spec, mode, ctx)
+    proj, lon0 = _disk_proj(kind, path, ctx, meta, img.shape[0])
+    h, w = img.shape[:2]
+
+    def _proj(lon, lat):
+        return proj(_wrap_lon(lon, lon0), lat)
+
+    # 1) 粗网格求可见包围盒 (经度换算到星下点展开域, 可越过 ±180)
+    lons_c = np.arange(-179.5, 180.0, 0.5)
+    lats_c = np.arange(89.5, -90.0, -0.5)
+    LO, LA = np.meshgrid(lons_c, lats_c)
+    c, r, v = _proj(LO, LA)
+    ok = v & (c >= -0.5) & (c <= w - 0.5) & (r >= -0.5) & (r <= h - 0.5)
+    if not ok.any():
+        raise ValueError("圆盘无可见区域")
+    lon_eff = np.where(LO - lon0 < -180, LO + 360.0, LO)
+    lon_b0, lon_b1 = float(np.min(lon_eff[ok])), float(np.max(lon_eff[ok]))
+    lat_b0, lat_b1 = float(np.min(LA[ok])), float(np.max(LA[ok]))
+    bx0 = max(np.floor(lon_b0) - 1.0, lon0 - 180.0)
+    bx1 = min(np.ceil(lon_b1) + 1.0, lon0 + 180.0)
+    by0 = max(np.floor(lat_b0) - 1.0, -90.0)
+    by1 = min(np.ceil(lat_b1) + 1.0, 90.0)
+
+    # 2) 本地高分辨率网格采样 (全球画布 _SS 倍密度, 展开域可跨 ±180)
+    W2 = int(round((bx1 - bx0) / 360.0 * MAP_W * _SS))
+    H2 = int(round((by1 - by0) / 180.0 * MAP_H * _SS))
+    W2, H2 = max(16, min(W2, 4096)), max(16, min(H2, 4096))
+    lg = np.linspace(bx0, bx1, W2)
+    la = np.linspace(by1, by0, H2)
+    LO2, LA2 = np.meshgrid(lg, la)
+    c2, r2, v2 = _proj(LO2, LA2)
+    ok2 = v2 & (c2 >= -0.5) & (c2 <= w - 0.5) & (r2 >= -0.5) & (r2 <= h - 0.5)
+    ci = np.clip(np.round(c2), 0, w - 1).astype(np.int64)
+    ri = np.clip(np.round(r2), 0, h - 1).astype(np.int64)
+    rgb = np.dstack([img] * 3) if img.ndim == 2 else img
+    # 灰度≈0 (太空/填充行) → 透明, 避免黑带盖住底图
+    if img.ndim == 2:
+        ok2 = ok2 & (img[ri, ci] > 2)
+    tile = np.zeros((H2, W2, 4), np.uint8)
+    flat = tile.reshape(-1, 4)
+    idx = np.nonzero(ok2.ravel())[0]
+    if idx.size:
+        flat[idx] = np.column_stack([
+            rgb[ri.ravel()[idx], ci.ravel()[idx]],
+            np.full(idx.size, 255, np.uint8)])
+
+    # 3) 按 ±180 经线分段 (每段独立包围盒, 前端按 px 矩形定位)
+    def _bounds_of_span(lo0, lo1, col_a, col_b):
+        b = {"lon0": float(lo0), "lon1": float(lo1),
+             "lat0": float(by0), "lat1": float(by1),
+             "tw": int(col_b - col_a), "th": H2}
+        b.update(zip(("px0", "py0", "px1", "py1"), _rect_for_span(lo0, lo1)))
+        return b
+
+    def _rect_for_span(lo0, lo1):
+        x0 = (lo0 + 180.0) / 360.0 * MAP_W
+        x1 = (lo1 + 180.0) / 360.0 * MAP_W
+        y0 = (90.0 - by1) / 180.0 * MAP_H
+        y1 = (90.0 - by0) / 180.0 * MAP_H
+        return (int(round(x0)), int(round(y0)),
+                int(round(x1)), int(round(y1)))
+
+    segments = []
+    if bx1 <= 180.0:
+        segments.append((tile, _bounds_of_span(bx0, bx1, 0, W2), meta))
+    else:
+        split = int(np.searchsorted(lg, 180.0, side="right"))
+        if split > 0:
+            segments.append((tile[:, :split],
+                             _bounds_of_span(bx0, 180.0, 0, split), meta))
+        if split < W2:
+            lo0b, lo1b = lg[split] - 360.0, bx1 - 360.0
+            segments.append((tile[:, split:],
+                             _bounds_of_span(lo0b, lo1b, split, W2), meta))
+    return segments
 
 
 def flatten_fy3(path, spec, mode, ctx, geo_file=None):
@@ -127,9 +211,9 @@ def flatten_fy3(path, spec, mode, ctx, geo_file=None):
         raise ValueError("无经纬度导航数据, 无法拉平叠加 (可指定伴随 GEO 文件)")
     lat2d, lon2d = geo["lat2d"], geo["lon2d"]
     h, w = img.shape[:2]
-    # 采样步长 (5 的倍数, 使采样像元恰落在导航格网点上)
-    s = 5 * max(1, int(np.ceil(w / 5.0 / 1024.0)),
-                int(np.ceil(h / 5.0 / 1024.0)))
+    # 采样步长 (5 的倍数, 使采样像元恰落在导航格网点上; 目标长边 ≤2048)
+    s = 5 * max(1, int(np.ceil(w / 5.0 / 2048.0)),
+                int(np.ceil(h / 5.0 / 2048.0)))
     rows = np.arange(0, h, s)
     cols = np.arange(0, w, s)
     sub = img[np.ix_(rows, cols)]
@@ -153,6 +237,7 @@ def flatten_fy3(path, spec, mode, ctx, geo_file=None):
     ok = np.isfinite(lat) & np.isfinite(lon) \
         & (np.abs(lat) <= 90) & (np.abs(lon) <= 180)
     if sub.ndim == 2:
+        ok = ok & (sub > 2)          # 太空/填充行 → 透明
         sub3 = np.dstack([sub] * 3)
     else:
         sub3 = sub
@@ -181,6 +266,16 @@ def flatten_fy3(path, spec, mode, ctx, geo_file=None):
         np.full(int(m.sum()), 255, np.uint8)])
     bounds.update({"px0": lx0, "py0": ly0, "px1": lx1, "py1": ly1})
     return tile, bounds, meta
+
+
+def bounds_px_rect(bounds):
+    """bounds → 全球画布 (2048 空间) 像素矩形 (x0,y0,x1,y1)"""
+    if bounds.get("px0") is not None:
+        return (int(bounds["px0"]), int(bounds["py0"]),
+                int(bounds["px1"]), int(bounds["py1"]))
+    x0, y0 = lonlat_to_map_px(bounds["lon0"], bounds["lat1"])
+    x1, y1 = lonlat_to_map_px(bounds["lon1"], bounds["lat0"])
+    return (int(round(x0)), int(round(y0)), int(round(x1)), int(round(y1)))
 
 
 def _map_y_of(lat):
@@ -251,11 +346,16 @@ def coastline_layer(show_borders=True, show_grid=True):
 def compose_stack(layers, coast_img):
     """按 z 序 (低→高) 合成层 + 海岸线置顶 → RGB 导出图
 
-    layers: [(rgba_arr, x_off, y_off)] — FY3 瓦片为包围盒裁剪, 需偏移粘贴
+    layers: [(rgba_arr, x0, y0, x1, y1)] — 目标矩形为全球画布 (2048 空间)
+            坐标; 瓦片原生分辨率不同 (GEO _SS× / FY3 采样) 时 LANCZOS 缩放粘贴
     """
     canvas = Image.new("RGBA", (MAP_W, MAP_H))
-    for arr, x, y in layers:
-        canvas.alpha_composite(Image.fromarray(arr), (int(x), int(y)))
+    for arr, x0, y0, x1, y1 in layers:
+        wt, ht = max(1, x1 - x0), max(1, y1 - y0)
+        im = Image.fromarray(arr)
+        if im.size != (wt, ht):
+            im = im.resize((wt, ht), Image.LANCZOS)
+        canvas.alpha_composite(im, (max(int(x0), 0), max(int(y0), 0)))
     if coast_img is not None:
         canvas.alpha_composite(Image.fromarray(coast_img))
     return np.asarray(canvas.convert("RGB"))

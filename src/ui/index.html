@@ -44,6 +44,7 @@
     <div id="viz-toolbar">
       <div id="viz-modes"></div>
       <div class="vt-sep"></div>
+      <button id="btn-viz-map" class="vt-btn vt-toggle active" title="地理叠加开关">地理</button>
       <button id="btn-viz-fit" class="vt-btn" title="适配窗口">⤢</button>
     </div>
     <div id="viz-info" class="tab-info">就绪</div>
@@ -144,6 +145,7 @@
 
         <div class="side-export">
           <button id="btn-export-all" class="primary-btn" disabled>一键出图</button>
+          <button id="btn-export-side" class="std-btn" disabled style="width:100%;margin-top:8px">导出当前预览</button>
         </div>
       </aside>
 
@@ -206,6 +208,7 @@
             <h2>多帧连续</h2>
             <p>同一卫星不同时次 → GIF 动图</p>
           </div>
+          <button id="btn-frames-pause" class="hud-btn hidden" title="暂停/播放">⏸</button>
         </div>
         <div id="frames-info" class="tab-info">就绪</div>
       </main>
@@ -232,6 +235,7 @@
           </div>
           <label class="check"><input type="checkbox" id="opt-coast" checked><span>海岸线 / 国界叠加</span></label>
           <label class="check"><input type="checkbox" id="opt-grat" checked><span>经纬网</span></label>
+          <button id="btn-layers-export" class="primary-btn" style="width:100%;margin-top:10px">导出合成图</button>
         </div>
       </aside>
       <main id="map-stage">

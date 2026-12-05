@@ -15,6 +15,7 @@ import sys
 import threading
 import urllib.request
 
+import numpy as np
 import webview
 
 import fy4_decode as fd
@@ -367,8 +368,46 @@ class Api:
         except Exception as e:
             return {"ok": False, "msg": f"{type(e).__name__}: {e}"}
 
+    def _draw_map_for(self, kind, path, img, ctx, meta):
+        """在 (RGB) 图像上绘制地理叠加 (各卫星分发)"""
+        import fy2_svisr
+        import fy3_mersi
+        try:
+            if kind == "FY4":
+                geom = ctx.get("geom") or fd.get_geom(path)
+                H, dth, lon0 = geom
+                return fd.add_map(img, H, dth, img.shape[0], lon0)
+            if kind == "FY2":
+                hdr = ctx.get("geom_fy2")
+                if hdr is None:
+                    hdr = (fy2_svisr.nom_read_header(path)
+                           if fy2_svisr._is_nom_hdf(path)
+                           else fy2_svisr.read_header(path))
+                return fy2_svisr.add_map_fy2(img, hdr, meta.get("name"),
+                                             nom=bool(ctx.get("nom")))
+            if kind == "FY3":
+                geo = ctx.get("geo")
+                if geo is None:
+                    geo_file = (self._load_settings().get("geo_file")
+                                or "").strip() or None
+                    geo = fy3_mersi._geo_grid(path, geo_file)
+                if geo is None:
+                    return img
+                return fy3_mersi.add_map_fy3(img, geo)
+            if kind == "GK2A":
+                import gk2a_ingest
+                proj = ctx.get("proj")
+                if proj is None:
+                    proj = gk2a_ingest.load_product(path).get("proj")
+                if proj is None:
+                    return img
+                return gk2a_ingest.add_map_gk2a(img, proj)
+        except Exception as e:
+            self._push_log(f"!! 地理叠加失败: {type(e).__name__}: {e}")
+        return img
+
     def render_mode_preview(self, path, mode, opts):
-        """标签1模式预览: mode ∈ cloud/temp/vapor/tc (纯渲染, 无叠加要素)"""
+        """标签1模式预览: mode ∈ cloud/temp/vapor/tc; 默认叠加地理要素"""
         with self.lock:
             if self.busy:
                 return {"ok": False, "busy": True, "msg": "任务进行中"}
@@ -390,16 +429,25 @@ class Api:
                     if m is None:
                         return {"ok": False, "msg": "当前数据源不支持该模式"}
                     spec, cmap, label = m["spec"], mode, m["label"]
-                ctx = self._prepare_ctx(path, info, {})
+                do_map = bool(opts.get("map", True))
+                ctx = self._prepare_ctx(path, info,
+                                        {"map": do_map, "cloud": False,
+                                         "markers": None})
+                rc = dict(ctx)                      # 纯渲染 (几何键置空防内部叠加)
+                rc["geom"] = rc["geom_fy2"] = rc["proj"] = rc["geo"] = None
                 img, meta = self._render_one(
-                    path, info, spec, ctx,
-                    {"ir_color": False, "bar": False})
+                    path, info, spec, rc, {"ir_color": False, "bar": False})
                 if cmap and img.ndim == 2:
                     import colormaps
                     img = colormaps.apply(img, cmap)
+                elif img.ndim == 2:
+                    img = np.dstack([img] * 3)
+                if do_map:
+                    img = self._draw_map_for(info["kind"], path, img,
+                                             ctx, meta)
             finally:
                 sys.stdout = old
-            b64 = base64.b64encode(fd.image_bytes(img, max_px=1600)).decode()
+            b64 = base64.b64encode(fd.image_bytes(img, max_px=1800)).decode()
             label = (label if cmap else ("真彩色" if mode == "tc" else
                     (meta.get("label") or "")))
             return {"ok": True, "image": "data:image/png;base64," + b64,
@@ -439,56 +487,96 @@ class Api:
         out.sort(key=lambda a: a["stamp"])
         return {"ok": True, "assets": out}
 
-    def build_gif(self, paths, spec, cmap, delay_ms, outdir=None):
+    def select_save_file(self, default_name="output.gif"):
+        """保存文件对话框 (GIF 导出位置)"""
+        res = self.window.create_file_dialog(
+            webview.SAVE_DIALOG, save_filename=default_name)
+        if res:
+            p = res if isinstance(res, str) else res[0]
+            return {"ok": True, "path": p}
+        return {"ok": False}
+
+    def build_gif(self, paths, spec, cmap, delay_ms, out_path=None):
         """多帧 GIF: 后台线程逐帧渲染 → 编码; 事件 gif_frame/gif_done"""
         with self.lock:
             if self.busy:
                 return {"ok": False, "busy": True, "msg": "任务进行中"}
             self.busy = True
         threading.Thread(target=self._gif_job, daemon=True,
-                         args=(paths, spec, cmap, delay_ms, outdir)).start()
+                         args=(paths, spec, cmap, delay_ms, out_path)).start()
         return {"ok": True}
 
-    def _gif_job(self, paths, spec, cmap, delay_ms, outdir):
+    def render_frames(self, paths, spec, cmap, delay_ms=300):
+        """仅渲染帧 (预览动画用, 不编码落盘); 事件 gif_frame/gif_done(preview)"""
+        with self.lock:
+            if self.busy:
+                return {"ok": False, "busy": True, "msg": "任务进行中"}
+            self.busy = True
+        threading.Thread(target=self._frames_job, daemon=True,
+                         args=(paths, spec, cmap, delay_ms)).start()
+        return {"ok": True}
+
+    def _render_frame_list(self, paths, spec, cmap, max_px):
+        """公共: 逐帧渲染 → PIL 帧列表 (事件推送 gif_frame)"""
+        import gif_build
+        frames = []
+        paths = sorted(paths or [],
+                       key=lambda p: (sr.detect(p).get("stamp") or ""))
+        if not paths:
+            raise ValueError("无有效文件")
+        total = len(paths)
+        cap = self._capture_logs()
+        old = sys.stdout
+        sys.stdout = cap
+        try:
+            for i, p in enumerate(paths):
+                info = sr.detect(p)
+                ctx = self._prepare_ctx(p, info, {})
+                img, meta = self._render_one(
+                    p, info, spec, ctx, {"ir_color": False, "bar": False})
+                if cmap and cmap not in ("gray", None) and img.ndim == 2:
+                    import colormaps
+                    img = colormaps.apply(img, cmap)
+                fr = gif_build.frame_png(img, max_px=max_px)
+                frames.append(fr)
+                self._push_progress("gif", f"帧 {i + 1}/{total}", i + 1, total)
+                pv = fr.copy()
+                pv.thumbnail((720, 720))
+                buf = io.BytesIO()
+                pv.save(buf, "PNG")
+                b64 = base64.b64encode(buf.getvalue()).decode()
+                self._push("gif_frame", index=i, total=total,
+                           image="data:image/png;base64," + b64)
+        finally:
+            sys.stdout = old
+        return frames, paths
+
+    def _frames_job(self, paths, spec, cmap, delay_ms):
+        try:
+            frames, _ = self._render_frame_list(paths, spec, cmap, 900)
+            self._push("gif_done", ok=True, preview=True, frames=len(frames),
+                       delay=int(delay_ms or 300))
+            self._push_log(f"帧渲染完成 ({len(frames)} 帧), 预览动画就绪")
+        except Exception as e:
+            self._push_log(f"!! 帧渲染中断: {type(e).__name__}: {e}")
+            self._push("gif_done", ok=False, preview=True,
+                       msg=f"{type(e).__name__}: {e}", frames=0)
+        finally:
+            self.busy = False
+
+    def _gif_job(self, paths, spec, cmap, delay_ms, out_path):
         import gif_build
         done = 0
         try:
-            paths = sorted(paths or [], key=lambda p: (sr.detect(p).get("stamp") or ""))
-            if not paths:
-                raise ValueError("无有效文件")
-            cap = self._capture_logs()
-            old = sys.stdout
-            sys.stdout = cap
-            frames = []
-            try:
-                total = len(paths)
-                for i, p in enumerate(paths):
-                    info = sr.detect(p)
-                    ctx = self._prepare_ctx(p, info, {})
-                    img, meta = self._render_one(
-                        p, info, spec, ctx, {"ir_color": False, "bar": False})
-                    if cmap and cmap not in ("gray", None) and img.ndim == 2:
-                        import colormaps
-                        img = colormaps.apply(img, cmap)
-                    fr = gif_build.frame_png(img, max_px=1400)
-                    frames.append(fr)
-                    done += 1
-                    self._push_progress("gif", f"帧 {i + 1}/{total}", i + 1, total)
-                    pv = fr.copy()
-                    pv.thumbnail((720, 720))
-                    buf = io.BytesIO()
-                    pv.save(buf, "PNG")
-                    b64 = base64.b64encode(buf.getvalue()).decode()
-                    self._push("gif_frame", index=i, total=total,
-                               image="data:image/png;base64," + b64)
-            finally:
-                sys.stdout = old
+            frames, paths = self._render_frame_list(paths, spec, cmap, 1400)
+            done = len(frames)
             base = os.path.basename(paths[0]).split(".")[0]
             n = os.path.basename(paths[-1]).split(".")[0]
-            outdir = outdir or self._resolve_outdir(paths[0],
-                                                    sr.detect(paths[0]))
-            out_path = os.path.join(outdir, f"{base}_to_{n}_gif.gif")
-            gif_build.encode_gif(frames, out_path, delay_ms or 300)
+            if not out_path:
+                outdir = self._resolve_outdir(paths[0], sr.detect(paths[0]))
+                out_path = os.path.join(outdir, f"{base}_to_{n}_gif.gif")
+            os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
+            gif_build.encode_gif(frames, out_path, delay_ms)
             self._push("gif_done", ok=True, path=out_path, frames=len(frames))
             self._push_log(f"GIF 已生成 ({len(frames)} 帧) -> {out_path}")
         except Exception as e:
@@ -519,7 +607,7 @@ class Api:
         return {"ok": True, "image": self._map_cache[key]}
 
     def flatten_layer(self, path, spec, mode, opts):
-        """单图层拉平: 返回层图 b64 + 经纬包围盒 (全分辨率缓存供导出)"""
+        """单图层拉平: 返回分段层图 b64 + 经纬包围盒 (全分辨率缓存供导出)"""
         with self.lock:
             if self.busy:
                 return {"ok": False, "busy": True, "msg": "任务进行中"}
@@ -540,24 +628,24 @@ class Api:
                 if kind == "FY3":
                     geo_file = (self._load_settings().get("geo_file")
                                 or "").strip() or None
-                    tile, bounds, meta = mc.flatten_fy3(path, spec, mode,
-                                                        ctx, geo_file)
+                    segs = [mc.flatten_fy3(path, spec, mode, ctx, geo_file)]
                 else:
-                    tile, bounds, meta = mc.flatten_geo(kind, path, spec,
-                                                        mode, ctx)
+                    segs = mc.flatten_geo(kind, path, spec, mode, ctx)
             finally:
                 sys.stdout = old
             key = f"{path}|{spec}|{mode}"
-            self._layer_cache[key] = (tile, bounds)
-            if len(self._layer_cache) > 16:
+            self._layer_cache[key] = segs
+            if len(self._layer_cache) > 12:
                 self._layer_cache.pop(next(iter(self._layer_cache)))
-            b64 = base64.b64encode(fd.image_bytes(tile)).decode()
-            return {"ok": True, "key": key,
-                    "image": "data:image/png;base64," + b64,
-                    "bounds": bounds,
+            out = []
+            for tile, bounds, meta in segs:
+                b64 = base64.b64encode(fd.image_bytes(tile)).decode()
+                out.append({"image": "data:image/png;base64," + b64,
+                            "bounds": bounds})
+            return {"ok": True, "key": key, "segments": out,
                     "meta": {"sat": info.get("sat"), "stamp": info.get("stamp"),
                              "kind": kind,
-                             "label": meta.get("label")}}
+                             "label": segs[0][2].get("label")}}
         except Exception as e:
             return {"ok": False, "msg": f"{type(e).__name__}: {e}"}
         finally:
@@ -587,10 +675,9 @@ class Api:
                 for k in order:
                     if k not in self._layer_cache:
                         continue
-                    tile, bounds = self._layer_cache[k]
-                    x = int(bounds.get("px0") or 0)
-                    y = int(bounds.get("py0") or 0)
-                    layers.append((tile, x, y))
+                    for tile, bounds, _meta in self._layer_cache[k]:
+                        x0, y0, x1, y1 = mc.bounds_px_rect(bounds)
+                        layers.append((tile, x0, y0, x1, y1))
                 if not layers:
                     raise ValueError("无可见图层")
                 coast = (mc.coastline_layer(show_borders, show_grid)
