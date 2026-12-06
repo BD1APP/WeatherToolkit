@@ -27,6 +27,10 @@ const state = {
 };
 
 /* ---------------- 基础 UI ---------------- */
+const ICON_X = '<svg class="ic"><use href="#i-x"/></svg>';
+const ICON_PAUSE = '<svg class="ic"><use href="#i-pause"/></svg>';
+const ICON_PLAY = '<svg class="ic"><use href="#i-play"/></svg>';
+
 function toast(msg, type = "") {
   const el = $("toast");
   el.textContent = msg;
@@ -54,6 +58,21 @@ function setStatus(text, busy) {
   el.textContent = text;
   el.classList.toggle("busy", !!busy);
 }
+/* 全局错误上报: 任何 JS 异常立即 toast + 日志, 避免"点了没反应"无从排查 */
+window.addEventListener("error", (e) => {
+  try {
+    const msg = `JS错误: ${e.message} (${(e.filename || "").split("/").pop()}:${e.lineno})`;
+    toast(msg, "err");
+    logAppend("!! " + msg);
+  } catch (_) { /* 忽略 */ }
+});
+window.addEventListener("unhandledrejection", (e) => {
+  try {
+    const msg = "异步错误: " + (e.reason && e.reason.message ? e.reason.message : e.reason);
+    toast(msg, "err");
+    logAppend("!! " + msg);
+  } catch (_) { /* 忽略 */ }
+});
 function setEP(label, cur, total) {
   $("export-progress").classList.remove("hidden");
   $("ep-label").textContent = label;
@@ -119,11 +138,59 @@ function makeViewer(vpId, imgId, opts = {}) {
   return Object.assign(v, { apply, fit, fitScale });
 }
 
-/* 地图世界视口 (底图固定 2048×1024, 变换整个世界; cover 模式: 最小缩放仍占满视口) */
+/* 全球地图水平环绕: 图元克隆左右两份 (±2048 世界像素), panx 归一化 */
+function wrapRegister(el, baseStyle) {
+  if (el._clones) { syncWrapped(el); return; }
+  el._clones = [-1, 1].map((k) => {
+    const c = el.cloneNode(true);
+    c.removeAttribute("id");
+    for (const p in (baseStyle || {})) c.style[p] = baseStyle[p];
+    c.style.left = ((el.style.left ? parseFloat(el.style.left) : 0)
+                    + k * 100) + "%";
+    el.parentNode.appendChild(c);
+    return c;
+  });
+  syncWrapped(el);
+}
+function syncWrapped(el) {
+  (el._clones || []).forEach((c, i) => {
+    const k = i === 0 ? -1 : 1;
+    if (el.style.left)
+      c.style.left = (parseFloat(el.style.left) + k * 100) + "%";
+    ["top", "width", "height", "zIndex", "display"].forEach((p) => {
+      if (el.style[p]) c.style[p] = el.style[p];
+    });
+    if (c.src !== el.src) c.src = el.src;
+  });
+}
+function removeWrapped(el) {
+  (el._clones || []).forEach((c) => c.remove());
+  el._clones = null;
+  el.remove();
+}
+
+/* 地图世界视口 (底图固定 2048×1024; 垂直锁定边界, 水平左右无限环绕拼接) */
 function makeWorldViewer(vpId, worldId) {
   const vp = $(vpId), world = $(worldId);
   const w = { vp, world, zoom: 1, panx: 0, pany: 0, s0: 0.2 };
   function apply() {
+    /* 水平环绕: 内容 3 份无缝拼接, panx 归一到中份视野 */
+    const unit = MAP_W * w.s0 * w.zoom;
+    if (unit > 0 && vp.clientWidth) {
+      const base = (vp.clientWidth - unit) / 2;
+      let rel = (w.panx - base) % unit;
+      if (rel < -unit / 2) rel += unit;
+      if (rel >= unit / 2) rel -= unit;
+      w.panx = base + rel;
+    }
+    /* 垂直锁定: 高度未超视口时锁中; 超出时限制在上下边界内 */
+    if (vp.clientHeight) {
+      const wh = MAP_H * w.s0 * w.zoom;
+      const bh = (vp.clientHeight - wh) / 2;
+      const m = Math.max(0, (wh - vp.clientHeight) / 2);
+      if (w.pany < bh - m) w.pany = bh - m;
+      if (w.pany > bh + m) w.pany = bh + m;
+    }
     world.style.transform =
       `translate(${w.panx}px, ${w.pany}px) scale(${w.s0 * w.zoom})`;
   }
@@ -489,7 +556,7 @@ function renderMkList() {
     nm.textContent = `${m.name} (${m.lon.toFixed(2)}, ${m.lat.toFixed(2)})`;
     const del = document.createElement("button");
     del.className = "mk-del";
-    del.textContent = "×";
+    del.innerHTML = ICON_X;
     del.title = "删除";
     del.addEventListener("click", async () => {
       const res = await call(() => api().del_marker(i));
@@ -670,7 +737,7 @@ function renderFramesList() {
     nm.append(t1, t2);
     const del = document.createElement("button");
     del.className = "asset-del";
-    del.textContent = "×";
+    del.innerHTML = ICON_X;
     del.title = "移除该文件";
     del.addEventListener("click", () => {
       state.frames.assets.splice(i, 1);
@@ -726,7 +793,7 @@ function framesStartPlay() {
   $("frames-img").style.display = "block";
   $("frames-empty").classList.add("hidden");
   $("btn-frames-pause").classList.remove("hidden");
-  $("btn-frames-pause").textContent = "⏸";
+  $("btn-frames-pause").innerHTML = ICON_PAUSE;
   F.playing = true;
   if (F.timer) clearInterval(F.timer);
   F.timer = setInterval(() => {
@@ -748,7 +815,7 @@ function framesTogglePause() {
   if (!F.frames.length) return;
   if (F.playing) {
     stopFramesAnim();
-    $("btn-frames-pause").textContent = "▶";
+    $("btn-frames-pause").innerHTML = ICON_PLAY;
     $("frames-info").textContent = `已暂停 (帧 ${F.idx + 1}/${F.frames.length})`;
   } else {
     framesStartPlay();
@@ -782,6 +849,15 @@ function layersInit() {
   $("btn-layers-export").addEventListener("click", exportLayers);
   $("opt-coast").addEventListener("change", reloadCoast);
   $("opt-grat").addEventListener("change", reloadCoast);
+  $("layers-all").addEventListener("change", (e) => {
+    const on = e.target.checked;
+    for (const a of state.layers.assets) {
+      const cbx = a.rowEl && a.rowEl.querySelector(".cb");
+      if (cbx) cbx.checked = on;
+      toggleLayer(a, on);
+    }
+    if (on) toast("已按图层约束全选 (静止卫星仅保留一个)", "");
+  });
   document.addEventListener("click", () => hideCtxMenu());
   window.addEventListener("blur", hideCtxMenu);
 }
@@ -803,6 +879,12 @@ async function initBaseMap() {
   if (res && res.ok) {
     $("map-base").src = res.image;
     viewers.map.fitWorld();
+    wrapRegister($("map-base"),
+      { position: "absolute", top: "0", width: "100%", height: "100%" });
+    $("map-empty").classList.add("hidden");
+  } else {
+    if (res && res.msg) toast("底图加载失败: " + res.msg, "err");
+    viewers.map.fitWorld();     // 无底图也保底初始化缩放
     $("map-empty").classList.add("hidden");
   }
   reloadCoast();
@@ -811,8 +893,12 @@ async function reloadCoast() {
   const res = await call(() =>
     api().map_coast(true, $("opt-grat").checked));
   if (res && res.ok) {
-    $("map-coast").src = res.image;
-    $("map-coast").style.display = $("opt-coast").checked ? "block" : "none";
+    const c = $("map-coast");
+    c.src = res.image;
+    c.style.display = $("opt-coast").checked ? "block" : "none";
+    wrapRegister(c,
+      { position: "absolute", top: "0", width: "100%", height: "100%",
+        zIndex: "90" });
   }
 }
 async function layersImport() {
@@ -825,6 +911,7 @@ async function layersImport() {
     state.layers.assets.push(a);
   }
   renderAssetList();
+  $("layers-all").checked = false;
   toast(`已导入 ${loaded.assets.length} 个数据源`, "ok");
 }
 function layerMode() {
@@ -859,7 +946,7 @@ function renderAssetList() {
     orbitTag.textContent = a.orbit;
     const del = document.createElement("button");
     del.className = "asset-del";
-    del.textContent = "×";
+    del.innerHTML = ICON_X;
     del.title = "移除该素材";
     del.addEventListener("click", () => deleteAsset(a));
     row.append(cb, nm, orbitTag, badge, del);
@@ -929,10 +1016,10 @@ function queueFlatten(asset, lyr) {
       api().flatten_layer(asset.key, lyr.spec, lyr.mode, {}));
     lyr.busy = false;
     if (res && res.ok) {
-      (lyr.imgEls || []).forEach((el) => el.remove());
-      lyr.imgEls = [];
+      removeLayerImgs(lyr);
       lyr.segs = res.segments || [];
       lyr.badgeText = res.meta.label || lyr.badgeText;
+      $("map-empty").classList.add("hidden");
       for (const seg of lyr.segs) {
         const img = document.createElement("img");
         img.className = "map-img";
@@ -948,8 +1035,7 @@ function queueFlatten(asset, lyr) {
       setStatus("图层就绪", false);
     } else {
       lyr.visible = false;
-      (lyr.imgEls || []).forEach((el) => el.remove());
-      lyr.imgEls = [];
+      removeLayerImgs(lyr);
       if (asset.rowEl) {
         asset.rowEl.classList.remove("checked");
         const cbx = asset.rowEl.querySelector(".cb");
@@ -979,9 +1065,10 @@ function positionSegment(img, bounds) {
   img.style.top = (r.y0 / MAP_H * 100) + "%";
   img.style.width = ((r.x1 - r.x0) / MAP_W * 100) + "%";
   img.style.height = ((r.y1 - r.y0) / MAP_H * 100) + "%";
+  wrapRegister(img);              // 同步左右环绕副本
 }
 function removeLayerImgs(lyr) {
-  (lyr.imgEls || []).forEach((el) => el.remove());
+  (lyr.imgEls || []).forEach((el) => removeWrapped(el));
   lyr.imgEls = [];
 }
 function restackLayers() {
@@ -990,7 +1077,10 @@ function restackLayers() {
   const arr = [...L.layers.values()].filter((l) => l.visible)
     .sort((a, b) => (a.stamp > b.stamp ? 1 : -1));
   arr.forEach((l, i) => {
-    (l.imgEls || []).forEach((el) => { el.style.zIndex = i + 1; });
+    (l.imgEls || []).forEach((el) => {
+      el.style.zIndex = i + 1;
+      syncWrapped(el);
+    });
   });
 }
 function focusVisible() {

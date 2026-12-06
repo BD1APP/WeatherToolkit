@@ -3,15 +3,34 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>WeatherToolkit — 多卫星解码工作台 v3</title>
+<title>气象卫星产品解码器</title>
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
+<!-- SVG 图标库 -->
+<svg xmlns="http://www.w3.org/2000/svg" style="display:none" aria-hidden="true">
+  <symbol id="i-fit" viewBox="0 0 24 24">
+    <path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5" fill="none"
+          stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+  </symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24">
+    <path d="M9 5v14M15 5v14" fill="none" stroke="currentColor"
+          stroke-width="2.4" stroke-linecap="round"/>
+  </symbol>
+  <symbol id="i-play" viewBox="0 0 24 24">
+    <path d="M8 5l11 7-11 7z" fill="currentColor"/>
+  </symbol>
+  <symbol id="i-x" viewBox="0 0 24 24">
+    <path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor"
+          stroke-width="2" stroke-linecap="round"/>
+  </symbol>
+</svg>
+
 <header id="topbar">
   <div class="brand">
-    <span class="brand-mark">WT</span>
+    <span class="brand-mark">SAT</span>
     <div class="brand-text">
-      <strong>WeatherToolkit</strong>
+      <strong>气象卫星产品解码器</strong>
     </div>
   </div>
   <nav class="tabbar" id="tabbar">
@@ -45,7 +64,9 @@
       <div id="viz-modes"></div>
       <div class="vt-sep"></div>
       <button id="btn-viz-map" class="vt-btn vt-toggle active" title="地理叠加开关">地理</button>
-      <button id="btn-viz-fit" class="vt-btn" title="适配窗口">⤢</button>
+      <button id="btn-viz-fit" class="vt-btn vt-icon" title="适配窗口">
+        <svg class="ic"><use href="#i-fit"/></svg>
+      </button>
     </div>
     <div id="viz-info" class="tab-info">就绪</div>
   </section>
@@ -160,7 +181,7 @@
             <button id="btn-1to1" class="ghost-btn small">1:1</button>
           </div>
         </div>
-        <div id="viewport" tabindex="0">
+        <div id="viewport" class="viewer-vp" tabindex="0">
           <div id="empty-state">
             <div class="empty-mark" aria-hidden="true"></div>
             <h2>单帧绘制</h2>
@@ -170,9 +191,7 @@
               <li>左下角「一键出图」输出全部通道 + 合成产品</li>
             </ol>
           </div>
-          <div id="zoom-layer">
-            <img id="preview-img" alt="">
-          </div>
+          <img id="preview-img" alt="">
         </div>
       </main>
     </div>
@@ -208,7 +227,9 @@
             <h2>多帧连续</h2>
             <p>同一卫星不同时次 → GIF 动图</p>
           </div>
-          <button id="btn-frames-pause" class="hud-btn hidden" title="暂停/播放">⏸</button>
+          <button id="btn-frames-pause" class="hud-btn hidden" title="暂停/播放">
+            <svg class="ic"><use href="#i-pause"/></svg>
+          </button>
         </div>
         <div id="frames-info" class="tab-info">就绪</div>
       </main>
@@ -220,7 +241,7 @@
     <div class="layers-layout">
       <aside class="tab-side layers-side">
         <div class="tab-side-head">
-          <span class="tab-side-title">素材区</span>
+          <label class="check all-cb"><input type="checkbox" id="layers-all"><span>全选</span></label>
           <button id="btn-layers-import" class="std-btn">+ 导入</button>
         </div>
         <div id="asset-list" class="asset-list">
@@ -267,7 +288,7 @@
 <!-- 状态条 -->
 <div id="statusbar">
   <span id="st-status">就绪</span>
-  <span id="st-right">WeatherToolkit v3.0</span>
+  <span id="st-right">气象卫星产品解码器 v3.0.2</span>
 </div>
 
 <!-- 日志抽屉 -->
@@ -289,12 +310,11 @@
     </div>
     <label class="field-label">默认保存位置</label>
     <select id="out-mode">
-      <option value="pictures">系统图片文件夹 (FY4_OUT_ROOT)</option>
       <option value="downloads">系统下载文件夹</option>
       <option value="custom">自定义目录</option>
     </select>
     <div class="file-row hidden" id="custom-dir-row">
-      <input id="custom-dir" type="text" readonly placeholder="选择自定义输出目录">
+      <input id="custom-dir" type="text" readonly placeholder="选择自定义输出根目录">
       <button id="btn-custom-dir" class="std-btn">浏览…</button>
     </div>
     <label class="field-label">FY-3 伴随几何 GEO 文件（可选）</label>
@@ -302,7 +322,7 @@
       <input id="geo-file" type="text" readonly placeholder="选择 GEO 导航文件">
       <button id="btn-geo-file" class="std-btn">浏览…</button>
     </div>
-    <p class="hint">修改后立即保存。输出目录留空时按默认位置自动分目录。</p>
+    <p class="hint">修改后立即保存。产品会输出到所选根目录下的「卫星 / 观测时间」子文件夹中。</p>
     <input id="outdir" type="hidden">
   </div>
 </div>

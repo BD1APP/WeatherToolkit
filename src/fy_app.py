@@ -45,7 +45,7 @@ def _ui_path():
 def _settings_file():
     return os.path.join(_base_dir(), "fy4_settings.json")
 
-DEFAULT_SETTINGS = {"out_mode": "pictures", "custom_dir": "", "geo_file": ""}
+DEFAULT_SETTINGS = {"out_mode": "downloads", "custom_dir": "", "geo_file": ""}
 
 
 class _LogCapture:
@@ -81,6 +81,7 @@ class Api:
         self.lock = threading.Lock()
         self._ctx_cache = {}      # 渲染上下文缓存 (path+叠加要素 -> ctx)
         self._layer_cache = {}    # 图层全分辨率 RGBA (多图层叠加导出用)
+        self._layer_info = {}     # key -> (sat, stamp) 图层导出分目录用
         self._mode_cache = {}     # 模式表缓存 (path -> modes)
         self._map_cache = {}      # 底图/海岸线 b64 缓存
 
@@ -101,6 +102,27 @@ class Api:
         self._push("progress", task=task, label=label, cur=cur, total=total)
 
     # ---------------- 工具 ----------------
+    def _composite_outdir(self, order):
+        """多图层合成导出目录: <根>/<参与卫星>/<最新观测时间>/ 两层子结构"""
+        sats, stamps = [], []
+        for k in order or []:
+            inf = self._layer_info.get(k)
+            if not inf:
+                continue
+            if inf[0] and inf[0] not in sats:
+                sats.append(inf[0])
+            if inf[1]:
+                stamps.append(inf[1])
+        st = self._load_settings()
+        if st.get("out_mode") == "custom" and st.get("custom_dir"):
+            base = st["custom_dir"]
+        else:
+            base = fd.downloads_dir()
+        if not sats:
+            return os.path.join(base, "多图层合成")
+        return os.path.join(base, "+".join(sats),
+                            max(stamps) if stamps else "未知时间")
+
     def _resolve_outdir(self, path, info, settings=None):
         import fy2_svisr
         import fy3_mersi
@@ -618,6 +640,15 @@ class Api:
             kind = info["kind"]
             if kind is None:
                 return {"ok": False, "msg": "无法识别的数据源"}
+            if spec is None:            # 推荐模式: 按模式解析默认通道
+                if mode == "tc":
+                    spec = "tc"
+                else:
+                    modes = sr.mode_catalog(path, info)
+                    spec = modes[0]["spec"] if modes else None
+                if spec is None:
+                    return {"ok": False,
+                            "msg": "无可用推荐通道, 请右键手动选择"}
             cap = self._capture_logs()
             old = sys.stdout
             sys.stdout = cap
@@ -635,8 +666,12 @@ class Api:
                 sys.stdout = old
             key = f"{path}|{spec}|{mode}"
             self._layer_cache[key] = segs
+            self._layer_info[key] = (info.get("sat") or "UNKNOWN",
+                                     info.get("stamp") or "")
             if len(self._layer_cache) > 12:
-                self._layer_cache.pop(next(iter(self._layer_cache)))
+                old_key = next(iter(self._layer_cache))
+                self._layer_cache.pop(old_key)
+                self._layer_info.pop(old_key, None)
             out = []
             for tile, bounds, meta in segs:
                 b64 = base64.b64encode(fd.image_bytes(tile)).decode()
@@ -683,9 +718,10 @@ class Api:
                 coast = (mc.coastline_layer(show_borders, show_grid)
                          if show_coast else None)
                 comp = mc.compose_stack(layers, coast)
-                outdir = outdir or fd.OUT_ROOT
+                outdir = outdir or self._composite_outdir(order)
                 os.makedirs(outdir, exist_ok=True)
-                out = os.path.join(outdir, f"layers_composite_{len(imgs)}.png")
+                out = os.path.join(outdir,
+                                   f"layers_composite_{len(layers)}.png")
                 fd._save_rgb(out, comp)
                 self._push_progress("export", os.path.basename(out), 1, 1)
                 self._push_log(f"图层合成 -> {out}")
@@ -762,12 +798,14 @@ class Api:
         try:
             with open(_settings_file(), "r", encoding="utf-8") as fh:
                 st = json.load(fh)
-            st.setdefault("out_mode", "pictures")
-            st.setdefault("custom_dir", "")
-            st.setdefault("geo_file", "")
-            return st
         except Exception:
             return dict(DEFAULT_SETTINGS)
+        st.setdefault("out_mode", "downloads")
+        st.setdefault("custom_dir", "")
+        st.setdefault("geo_file", "")
+        if st["out_mode"] == "pictures":     # 旧版设置归一到下载文件夹
+            st["out_mode"] = "downloads"
+        return st
 
     def get_settings(self):
         st = self._load_settings()
@@ -811,7 +849,7 @@ def main():
     try:
         api = Api()
         api.window = webview.create_window(
-            "WeatherToolkit — 风云卫星解码工作台",
+            "气象卫星产品解码器",
             os.path.join(ui, "index.html"),
             js_api=api, width=1500, height=940, min_size=(1160, 720))
         webview.start(http_server=True)
