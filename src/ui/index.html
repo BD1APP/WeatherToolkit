@@ -3,6 +3,12 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<script type="importmap">
+{ "imports": {
+    "three": "./lib/three/three.module.js",
+    "three/addons/": "./lib/three/addons/"
+} }
+</script>
 <title>气象卫星产品解码器</title>
 <link rel="stylesheet" href="app.css">
 </head>
@@ -256,21 +262,16 @@
           </div>
           <label class="check"><input type="checkbox" id="opt-coast" checked><span>海岸线 / 国界叠加</span></label>
           <label class="check"><input type="checkbox" id="opt-grat" checked><span>经纬网</span></label>
-          <button id="btn-layers-export" class="primary-btn" style="width:100%;margin-top:10px">导出合成图</button>
+          <button id="btn-globe-reset" class="std-btn" style="width:100%;margin-top:10px">重置视角</button>
+          <button id="btn-layers-export" class="primary-btn" style="width:100%;margin-top:8px">导出合成图</button>
         </div>
       </aside>
       <main id="map-stage">
-        <div id="map-viewport" class="viewer-vp" tabindex="0">
-          <div id="map-world">
-            <img id="map-base" class="map-img" alt="">
-            <div id="map-layers"></div>
-            <img id="map-coast" class="map-img" alt="">
-          </div>
-          <div id="map-empty" class="empty-overlay">
-            <div class="empty-mark" aria-hidden="true"></div>
-            <h2>多图层叠加</h2>
-            <p>圆盘拉平为全球底图，极轨数据贴为瓦片</p>
-          </div>
+        <div id="globe-viewport"></div>
+        <div id="map-empty" class="empty-overlay">
+          <div class="empty-mark" aria-hidden="true"></div>
+          <h2>多图层叠加</h2>
+          <p>三维地球底座 · 圆盘拉平与极轨数据贴为球面图层</p>
         </div>
         <div id="map-info" class="tab-info">就绪</div>
       </main>
@@ -288,7 +289,7 @@
 <!-- 状态条 -->
 <div id="statusbar">
   <span id="st-status">就绪</span>
-  <span id="st-right">气象卫星产品解码器 v3.0.2</span>
+  <span id="st-right">气象卫星产品解码器 v4.0.0</span>
 </div>
 
 <!-- 日志抽屉 -->

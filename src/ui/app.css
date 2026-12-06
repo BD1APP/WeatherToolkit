@@ -428,17 +428,13 @@ input[readonly] { color: var(--tx-1); }
 
 /* ---------------- 标签4 地图世界 ---------------- */
 #map-viewport { flex: 1; }
-#map-world {
-  position: absolute; left: 0; top: 0;
-  width: 2048px; height: 1024px;
-  transform-origin: 0 0;
-  will-change: transform;
+/* 3D 地球容器 (Three.js WebGL) */
+#globe-viewport {
+  position: relative; flex: 1; min-width: 0; min-height: 0;
+  overflow: hidden; background: #000; cursor: grab;
 }
-.map-img { position: absolute; display: block; }
-#map-base { left: 0; top: 0; width: 100%; height: 100%; }
-#map-coast { left: 0; top: 0; width: 100%; height: 100%; z-index: 90; }
-#map-layers { position: absolute; inset: 0; }
-#map-layers .map-img { max-width: none; }
+#globe-viewport:active { cursor: grabbing; }
+#globe-viewport canvas { display: block; width: 100%; height: 100%; }
 
 /* ---------------- 右键通道菜单 ---------------- */
 .ctx-menu {

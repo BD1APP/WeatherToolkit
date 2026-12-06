@@ -138,107 +138,117 @@ function makeViewer(vpId, imgId, opts = {}) {
   return Object.assign(v, { apply, fit, fitScale });
 }
 
-/* 全球地图水平环绕: 图元克隆左右两份 (±2048 世界像素), panx 归一化 */
-function wrapRegister(el, baseStyle) {
-  if (el._clones) { syncWrapped(el); return; }
-  el._clones = [-1, 1].map((k) => {
-    const c = el.cloneNode(true);
-    c.removeAttribute("id");
-    for (const p in (baseStyle || {})) c.style[p] = baseStyle[p];
-    c.style.left = ((el.style.left ? parseFloat(el.style.left) : 0)
-                    + k * 100) + "%";
-    el.parentNode.appendChild(c);
-    return c;
-  });
-  syncWrapped(el);
-}
-function syncWrapped(el) {
-  (el._clones || []).forEach((c, i) => {
-    const k = i === 0 ? -1 : 1;
-    if (el.style.left)
-      c.style.left = (parseFloat(el.style.left) + k * 100) + "%";
-    ["top", "width", "height", "zIndex", "display"].forEach((p) => {
-      if (el.style[p]) c.style[p] = el.style[p];
-    });
-    if (c.src !== el.src) c.src = el.src;
-  });
-}
-function removeWrapped(el) {
-  (el._clones || []).forEach((c) => c.remove());
-  el._clones = null;
-  el.remove();
-}
+/* ================= 3D 地球 (Three.js, 图层合成到离屏 UV 画布) ================= */
+const G = {
+  ready: false, THREE: null,
+  renderer: null, scene: null, camera: null, controls: null,
+  tex: null, canvas: null, ctx: null,
+  baseImg: null, coastImg: null, baseRetry: 0,
+};
+const DEFAULT_CAM = { x: 0, y: 0.4, z: 3 };
 
-/* 地图世界视口 (底图固定 2048×1024; 垂直锁定边界, 水平左右无限环绕拼接) */
-function makeWorldViewer(vpId, worldId) {
-  const vp = $(vpId), world = $(worldId);
-  const w = { vp, world, zoom: 1, panx: 0, pany: 0, s0: 0.2 };
-  function apply() {
-    /* 水平环绕: 内容 3 份无缝拼接, panx 归一到中份视野 */
-    const unit = MAP_W * w.s0 * w.zoom;
-    if (unit > 0 && vp.clientWidth) {
-      const base = (vp.clientWidth - unit) / 2;
-      let rel = (w.panx - base) % unit;
-      if (rel < -unit / 2) rel += unit;
-      if (rel >= unit / 2) rel -= unit;
-      w.panx = base + rel;
-    }
-    /* 垂直锁定: 高度未超视口时锁中; 超出时限制在上下边界内 */
-    if (vp.clientHeight) {
-      const wh = MAP_H * w.s0 * w.zoom;
-      const bh = (vp.clientHeight - wh) / 2;
-      const m = Math.max(0, (wh - vp.clientHeight) / 2);
-      if (w.pany < bh - m) w.pany = bh - m;
-      if (w.pany > bh + m) w.pany = bh + m;
-    }
-    world.style.transform =
-      `translate(${w.panx}px, ${w.pany}px) scale(${w.s0 * w.zoom})`;
+async function initGlobe() {
+  if (G.ready) return;
+  try {
+    const THREE = await import("three");
+    const { OrbitControls } =
+      await import("three/addons/controls/OrbitControls.js");
+    G.THREE = THREE;
+    const vp = $("globe-viewport");
+    G.renderer = new THREE.WebGLRenderer({ antialias: true });
+    G.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    vp.appendChild(G.renderer.domElement);
+    G.scene = new THREE.Scene();
+    G.camera = new THREE.PerspectiveCamera(45, 1, 0.01, 100);
+    G.camera.position.set(DEFAULT_CAM.x, DEFAULT_CAM.y, DEFAULT_CAM.z);
+    G.controls = new OrbitControls(G.camera, G.renderer.domElement);
+    G.controls.enableDamping = true;
+    G.controls.dampingFactor = 0.08;
+    G.controls.enablePan = false;
+    G.controls.minDistance = 1.15;      // 贴地
+    G.controls.maxDistance = 6;         // 远观
+    G.controls.rotateSpeed = 0.55;
+    /* 离屏合成画布: equirectangular 坐标系 = SphereGeometry 原生 UV */
+    G.canvas = document.createElement("canvas");
+    G.canvas.width = MAP_W;
+    G.canvas.height = MAP_H;
+    G.ctx = G.canvas.getContext("2d");
+    G.tex = new THREE.CanvasTexture(G.canvas);
+    G.tex.colorSpace = THREE.SRGBColorSpace;
+    G.globe = new THREE.Mesh(
+      new THREE.SphereGeometry(1, 128, 64),
+      new THREE.MeshBasicMaterial({ map: G.tex }));
+    G.scene.add(G.globe);
+    /* 大气边缘 (背面球壳微光) */
+    G.scene.add(new THREE.Mesh(
+      new THREE.SphereGeometry(1.02, 64, 32),
+      new THREE.MeshBasicMaterial({ color: 0x2a4a5a, side: THREE.BackSide,
+                                    transparent: true, opacity: .3 })));
+    resizeGlobe();
+    G.ready = true;
+    redrawGlobe();
+    $("map-empty").classList.add("hidden");
+    animateGlobe();
+  } catch (e) {
+    toast("3D 地球初始化失败: " + e.message, "err");
+    logAppend("!! globe: " + e.message);
   }
-  function fitWorld() {
-    if (!vp.clientWidth) return;
-    w.s0 = Math.max(vp.clientWidth / MAP_W, vp.clientHeight / MAP_H);  // cover
-    w.zoom = 1;
-    w.panx = (vp.clientWidth - MAP_W * w.s0) / 2;
-    w.pany = (vp.clientHeight - MAP_H * w.s0) / 2;
-    apply();
-  }
-  function focusRect(x0, y0, x1, y1) {
-    /* 世界像素矩形 → 聚焦 (transform-origin: 0 0; 最小不低于 cover) */
-    if (!vp.clientWidth || x1 <= x0 || y1 <= y0) return fitWorld();
-    let z = Math.min(vp.clientWidth / ((x1 - x0) * w.s0),
-                     vp.clientHeight / ((y1 - y0) * w.s0), 24);
-    z = Math.max(z, 1);
-    const cx = (x0 + x1) / 2 * w.s0, cy = (y0 + y1) / 2 * w.s0;
-    w.zoom = z;
-    w.panx = vp.clientWidth / 2 - cx * z;
-    w.pany = vp.clientHeight / 2 - cy * z;
-    apply();
-  }
-  vp.addEventListener("wheel", (e) => {
-    e.preventDefault();
-    const f = e.deltaY < 0 ? 1.15 : 1 / 1.15;
-    const nz = Math.min(24, Math.max(1, w.zoom * f));   // 下限 = cover
-    const r = vp.getBoundingClientRect();
-    const cx = e.clientX - r.left, cy = e.clientY - r.top;
-    const ox = (cx - w.panx) / w.zoom, oy = (cy - w.pany) / w.zoom;
-    w.panx = cx - ox * nz; w.pany = cy - oy * nz; w.zoom = nz; apply();
-  }, { passive: false });
-  let drag = null;
-  vp.addEventListener("mousedown", (e) => {
-    drag = { x: e.clientX, y: e.clientY, px: w.panx, py: w.pany };
-    vp.classList.add("dragging");
-  });
-  window.addEventListener("mousemove", (e) => {
-    if (!drag) return;
-    w.panx = drag.px + e.clientX - drag.x;
-    w.pany = drag.py + e.clientY - drag.y;
-    apply();
-  });
-  window.addEventListener("mouseup", () => {
-    drag = null; vp.classList.remove("dragging");
-  });
-  window.addEventListener("resize", fitWorld);
-  return Object.assign(w, { apply, fitWorld, focusRect });
+}
+function resizeGlobe() {
+  if (!G.renderer) return;
+  const vp = $("globe-viewport");
+  const w = vp.clientWidth, h = vp.clientHeight;
+  if (!w || !h) return;
+  G.renderer.setSize(w, h, false);
+  G.camera.aspect = w / h;
+  G.camera.updateProjectionMatrix();
+}
+function animateGlobe() {
+  requestAnimationFrame(animateGlobe);
+  if (!G.ready) return;
+  G.controls.update();
+  G.renderer.render(G.scene, G.camera);
+}
+/* 经纬 → 球面方向 (对齐 SphereGeometry UV: u=(lon+180)/360, v=(90-lat)/180) */
+function latLonToVec3(lat, lon, r) {
+  const t = (90 - lat) * Math.PI / 180, p = (lon + 180) * Math.PI / 180;
+  return new (G.THREE.Vector3)(
+    -Math.cos(p) * Math.sin(t) * r,
+    Math.cos(t) * r,
+    Math.sin(p) * Math.sin(t) * r);
+}
+function resetGlobeView() {
+  if (!G.ready) return;
+  G.camera.position.set(DEFAULT_CAM.x, DEFAULT_CAM.y, DEFAULT_CAM.z);
+  G.controls.target.set(0, 0, 0);
+  G.controls.update();
+}
+function focusGlobeAt(lat, lon) {
+  if (!G.ready) return;
+  const d = G.camera.position.length();
+  const dir = latLonToVec3(lat, lon, 1);
+  G.camera.position.copy(dir.multiplyScalar(d));
+  G.controls.target.set(0, 0, 0);
+  G.controls.update();
+}
+/* 重绘离屏合成画布: 深海底色 → 底图 → 图层(旧→新) → 海岸线/经纬网 */
+function redrawGlobe() {
+  if (!G.ctx) return;
+  const c = G.ctx;
+  c.fillStyle = "#0a1520";
+  c.fillRect(0, 0, MAP_W, MAP_H);
+  if (G.baseImg) c.drawImage(G.baseImg, 0, 0, MAP_W, MAP_H);
+  const L = state.layers;
+  [...L.layers.values()]
+    .filter((l) => l.visible && (l.imgs || []).length)
+    .sort((a, b) => (a.stamp > b.stamp ? 1 : -1))
+    .forEach((l) => (l.imgs || []).forEach((s) => {
+      const r = layerPxRect(s.bounds);
+      if (r) c.drawImage(s.img, r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0);
+    }));
+  if (G.coastImg && $("opt-coast").checked)
+    c.drawImage(G.coastImg, 0, 0, MAP_W, MAP_H);
+  if (G.tex) G.tex.needsUpdate = true;
 }
 
 /* ---------------- 标签切换 ---------------- */
@@ -249,7 +259,7 @@ function switchTab(tab) {
     t.classList.toggle("active", t.dataset.tab === tab));
   document.querySelectorAll(".page").forEach((p) =>
     p.classList.toggle("active", p.id === "page-" + tab));
-  if (tab === "layers" && viewers.map) viewers.map.fitWorld();
+  if (tab === "layers") resizeGlobe();
   if (tab === "frames") stopFramesAnim();
 }
 document.querySelectorAll("#tabbar .tab").forEach((t) =>
@@ -844,10 +854,10 @@ async function framesGif() {
 /* ================= 标签4 多图层叠加 ================= */
 let _layerQueue = Promise.resolve();
 function layersInit() {
-  viewers.map = makeWorldViewer("map-viewport", "map-world");
   $("btn-layers-import").addEventListener("click", layersImport);
   $("btn-layers-export").addEventListener("click", exportLayers);
-  $("opt-coast").addEventListener("change", reloadCoast);
+  $("btn-globe-reset").addEventListener("click", resetGlobeView);
+  $("opt-coast").addEventListener("change", redrawGlobe);
   $("opt-grat").addEventListener("change", reloadCoast);
   $("layers-all").addEventListener("change", (e) => {
     const on = e.target.checked;
@@ -877,15 +887,14 @@ async function exportLayers() {
 async function initBaseMap() {
   const res = await call(() => api().map_base());
   if (res && res.ok) {
-    $("map-base").src = res.image;
-    viewers.map.fitWorld();
-    wrapRegister($("map-base"),
-      { position: "absolute", top: "0", width: "100%", height: "100%" });
+    const img = new Image();
+    img.onload = () => { G.baseImg = img; redrawGlobe(); };
+    img.src = res.image;
+    G.baseRetry = 0;
     $("map-empty").classList.add("hidden");
   } else {
     if (res && res.msg) toast("底图加载失败: " + res.msg, "err");
-    viewers.map.fitWorld();     // 无底图也保底初始化缩放
-    $("map-empty").classList.add("hidden");
+    if (++G.baseRetry <= 2) setTimeout(initBaseMap, 2000);   // 自动重试
   }
   reloadCoast();
 }
@@ -893,12 +902,9 @@ async function reloadCoast() {
   const res = await call(() =>
     api().map_coast(true, $("opt-grat").checked));
   if (res && res.ok) {
-    const c = $("map-coast");
-    c.src = res.image;
-    c.style.display = $("opt-coast").checked ? "block" : "none";
-    wrapRegister(c,
-      { position: "absolute", top: "0", width: "100%", height: "100%",
-        zIndex: "90" });
+    const img = new Image();
+    img.onload = () => { G.coastImg = img; redrawGlobe(); };
+    img.src = res.image;
   }
 }
 async function layersImport() {
@@ -992,7 +998,7 @@ async function toggleLayer(asset, on, cb) {
       lyr = {
         key: asset.key, sat: asset.sat, stamp: asset.stamp,
         spec: null, mode: layerMode(), visible: true, busy: false,
-        badgeText: "推荐", imgEls: [], segs: [],
+        badgeText: "推荐", imgs: [], segs: [],
       };
       L.layers.set(asset.key, lyr);
     }
@@ -1021,15 +1027,12 @@ function queueFlatten(asset, lyr) {
       lyr.badgeText = res.meta.label || lyr.badgeText;
       $("map-empty").classList.add("hidden");
       for (const seg of lyr.segs) {
-        const img = document.createElement("img");
-        img.className = "map-img";
+        const img = new Image();
+        img.onload = () => redrawGlobe();
         img.src = seg.image;
-        img.dataset.key = lyr.key;
-        $("map-layers").appendChild(img);
-        lyr.imgEls.push(img);
-        positionSegment(img, seg.bounds);
+        lyr.imgs.push({ img, bounds: seg.bounds });
       }
-      restackLayers();
+      redrawGlobe();
       renderAssetList();
       focusVisible();
       setStatus("图层就绪", false);
@@ -1058,30 +1061,9 @@ function layerPxRect(bounds) {
   const y1 = (90 - b.lat0) / 180 * MAP_H;
   return { x0, y0, x1, y1 };
 }
-function positionSegment(img, bounds) {
-  const r = layerPxRect(bounds);
-  if (!r) return;
-  img.style.left = (r.x0 / MAP_W * 100) + "%";
-  img.style.top = (r.y0 / MAP_H * 100) + "%";
-  img.style.width = ((r.x1 - r.x0) / MAP_W * 100) + "%";
-  img.style.height = ((r.y1 - r.y0) / MAP_H * 100) + "%";
-  wrapRegister(img);              // 同步左右环绕副本
-}
 function removeLayerImgs(lyr) {
-  (lyr.imgEls || []).forEach((el) => removeWrapped(el));
-  lyr.imgEls = [];
-}
-function restackLayers() {
-  /* 层序: 观测时间新→旧 从高到低 (zIndex 越大越靠上) */
-  const L = state.layers;
-  const arr = [...L.layers.values()].filter((l) => l.visible)
-    .sort((a, b) => (a.stamp > b.stamp ? 1 : -1));
-  arr.forEach((l, i) => {
-    (l.imgEls || []).forEach((el) => {
-      el.style.zIndex = i + 1;
-      syncWrapped(el);
-    });
-  });
+  lyr.imgs = [];
+  redrawGlobe();
 }
 function focusVisible() {
   const L = state.layers;
@@ -1093,12 +1075,14 @@ function focusVisible() {
       if (r) rects.push(r);
     }
   }
-  if (!rects.length) { viewers.map.fitWorld(); return; }
+  if (!rects.length) { resetGlobeView(); return; }
   const x0 = Math.min(...rects.map((r) => r.x0));
   const y0 = Math.min(...rects.map((r) => r.y0));
   const x1 = Math.max(...rects.map((r) => r.x1));
   const y1 = Math.max(...rects.map((r) => r.y1));
-  viewers.map.focusRect(x0, y0, x1, y1);
+  /* 世界像素矩形中心 → 经纬 → 相机对准 */
+  focusGlobeAt(90 - ((y0 + y1) / 2 / MAP_H * 180),
+               ((x0 + x1) / 2 / MAP_W * 360) - 180);
 }
 /* 右键通道菜单 */
 async function showCtxMenu(e, asset, row) {
@@ -1143,7 +1127,7 @@ async function showCtxMenu(e, asset, row) {
       if (!l2) {
         l2 = { key: asset.key, sat: asset.sat, stamp: asset.stamp,
                spec: c.num, mode: "gray", visible: true, busy: false,
-               badgeText: c.label, imgEls: [], segs: [] };
+               badgeText: c.label, imgs: [], segs: [] };
         L.layers.set(asset.key, l2);
         if (asset.rowEl) asset.rowEl.classList.add("checked");
         if (asset.orbit === "GEO") uncheckOtherGEO(asset);
@@ -1298,11 +1282,15 @@ function waitApi(attempt = 0) {
   else toast("后端桥初始化失败", "err");
 }
 window.addEventListener("DOMContentLoaded", () => {
+  /* 折叠面板 (v3 遗漏绑定导致 02/03/04 面板永远无法展开) */
+  document.querySelectorAll(".panel-head[data-toggle]").forEach((h) =>
+    h.addEventListener("click", () => h.closest(".panel").classList.toggle("open")));
   viewers.single = makeViewer("viewport", "preview-img", {});
   singleInit();          // 单帧绘制标签绑定 (原版遗漏导致整页无效)
   vizInit();
   framesInit();
   layersInit();
   updateButtons();
+  initGlobe();           // 3D 地球底座 (先于数据加载, 渲染前即有地理模型)
   waitApi();
 });

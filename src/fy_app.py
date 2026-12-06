@@ -11,6 +11,7 @@ import base64
 import io
 import json
 import os
+import shutil
 import sys
 import threading
 import urllib.request
@@ -31,6 +32,26 @@ def _base_dir():
     return os.path.dirname(os.path.abspath(__file__))
 
 
+def _appdata_dir():
+    """用户数据目录 %APPDATA%\\WeatherToolkit (安装到 Program Files 后 exe 目录只读)"""
+    root = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"),
+                        "WeatherToolkit")
+    os.makedirs(root, exist_ok=True)
+    return root
+
+
+def _migrate_legacy():
+    """旧版数据文件 (exe/源码同目录) → %APPDATA% 一次性迁移"""
+    for name in ("fy4_settings.json", "fy4_markers.json"):
+        old = os.path.join(_base_dir(), name)
+        new = os.path.join(_appdata_dir(), name)
+        if os.path.isfile(old) and not os.path.isfile(new):
+            try:
+                shutil.copyfile(old, new)
+            except Exception:
+                pass
+
+
 def _ui_path():
     cands = []
     if getattr(sys, "frozen", False):
@@ -43,7 +64,7 @@ def _ui_path():
 
 
 def _settings_file():
-    return os.path.join(_base_dir(), "fy4_settings.json")
+    return os.path.join(_appdata_dir(), "fy4_settings.json")
 
 DEFAULT_SETTINGS = {"out_mode": "downloads", "custom_dir": "", "geo_file": ""}
 
@@ -830,7 +851,7 @@ class Api:
 def _write_diag(msg):
     """窗口化模式下 print 不可见, 异常信息落盘到 exe 同目录"""
     try:
-        with open(os.path.join(_base_dir(), "fy_app_diag.log"), "a",
+        with open(os.path.join(_appdata_dir(), "fy_app_diag.log"), "a",
                   encoding="utf-8") as fh:
             import traceback
             fh.write("---- " + __import__("datetime").datetime.now().isoformat()
@@ -840,6 +861,7 @@ def _write_diag(msg):
 
 
 def main():
+    _migrate_legacy()
     ui = _ui_path()
     if not ui:
         _write_diag("未找到 ui/index.html (已探测: _MEIPASS=%s)"

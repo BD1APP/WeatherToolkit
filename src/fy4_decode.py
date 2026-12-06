@@ -9,7 +9,7 @@
          (可用第3个参数指定其他输出目录)
 仅支持 NOM L1 (含 Data/NOMChannelxx 数据组); 只有导航数据的样例文件会提示无图像。
 """
-import sys, os, re, io, zlib, struct, json
+import sys, os, re, io, zlib, struct, json, shutil
 import numpy as np
 import h5py
 from PIL import Image, ImageDraw, ImageFont
@@ -391,10 +391,24 @@ def draw_markers(img, markers, H, dtheta, N, lon0):
 
 # ---------------- 标点持久化 ----------------
 def markers_file():
-    if getattr(sys, "frozen", False):
-        return os.path.join(os.path.dirname(sys.executable), "fy4_markers.json")
-    return os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                        "fy4_markers.json")
+    """标点文件 → %APPDATA%\\WeatherToolkit (安装到 Program Files 后 exe 目录只读)"""
+    root = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"),
+                        "WeatherToolkit")
+    try:
+        os.makedirs(root, exist_ok=True)
+    except Exception:
+        pass
+    legacy = (os.path.join(os.path.dirname(sys.executable), "fy4_markers.json")
+              if getattr(sys, "frozen", False)
+              else os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                "fy4_markers.json"))
+    target = os.path.join(root, "fy4_markers.json")
+    if os.path.isfile(legacy) and not os.path.isfile(target):
+        try:
+            shutil.copyfile(legacy, target)      # 旧位置一次性迁移
+        except Exception:
+            pass
+    return target
 
 def load_markers():
     try:

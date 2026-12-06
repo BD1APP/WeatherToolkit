@@ -10,6 +10,9 @@ build/
 dist/
 *.spec
 
+# 安装包产物 (由 build_installer.bat 生成)
+installer/
+
 # IDE / 编辑器
 .idea/
 .vscode/
