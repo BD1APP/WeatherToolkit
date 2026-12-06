@@ -248,6 +248,14 @@ function redrawGlobe() {
     }));
   if (G.coastImg && $("opt-coast").checked)
     c.drawImage(G.coastImg, 0, 0, MAP_W, MAP_H);
+  if (G.cities && $("opt-city").checked) {
+    c.fillStyle = "#6fbdd0";
+    for (const ct of G.cities) {
+      const x = (ct.lon + 180) / 360 * MAP_W;
+      const y = (90 - ct.lat) / 180 * MAP_H;
+      c.beginPath(); c.arc(x, y, 2, 0, 6.2832); c.fill();
+    }
+  }
   if (G.tex) G.tex.needsUpdate = true;
 }
 
@@ -272,6 +280,11 @@ function vizInit() {
   $("btn-viz-map").addEventListener("click", () => {
     state.viz.map = !state.viz.map;
     $("btn-viz-map").classList.toggle("active", state.viz.map);
+    if (state.viz.file) vizRender(state.viz.mode);
+  });
+  $("btn-viz-city").addEventListener("click", () => {
+    state.viz.city = !state.viz.city;
+    $("btn-viz-city").classList.toggle("active", state.viz.city);
     if (state.viz.file) vizRender(state.viz.mode);
   });
   $("btn-viz-import").addEventListener("click", () => pickAndLoad(null, true));
@@ -306,7 +319,8 @@ async function vizRender(mode) {
   setStatus(`渲染 ${modeLabel(mode)}…`, true);
   $("viz-info").textContent = `渲染 ${modeLabel(mode)}…`;
   const res = await call(() => api().render_mode_preview(
-    path, mode, { map: state.viz.map !== false }));
+    path, mode, { map: state.viz.map !== false,
+                  city: state.viz.city === true }));
   if (res && res.ok) {
     $("viz-img").src = res.image;
     $("viz-img").style.display = "block";
@@ -795,7 +809,12 @@ function framesPreview() {
   $("btn-frames-preview").disabled = true;
   $("frames-info").textContent = "帧渲染中…";
   call(() => api().render_frames(paths, Number($("frame-channel").value),
-                                 null, Number($("frame-delay").value) || 300));
+                                 null, Number($("frame-delay").value) || 300,
+                                 framesOpts()));
+}
+function framesOpts() {
+  return { map: $("opt-frames-map").checked,
+           city: $("opt-frames-city").checked };
 }
 function framesStartPlay() {
   const F = state.frames;
@@ -848,7 +867,7 @@ async function framesGif() {
   setStatus("GIF 生成中…", true);
   call(() => api().build_gif(paths, spec, null,
                              Number($("frame-delay").value) || 300,
-                             sv.path));
+                             sv.path, framesOpts()));
 }
 
 /* ================= 标签4 多图层叠加 ================= */
@@ -859,6 +878,10 @@ function layersInit() {
   $("btn-globe-reset").addEventListener("click", resetGlobeView);
   $("opt-coast").addEventListener("change", redrawGlobe);
   $("opt-grat").addEventListener("change", reloadCoast);
+  $("opt-city").addEventListener("change", redrawGlobe);
+  call(() => api().get_cities()).then((res) => {   // 城市库缓存 (3D 点标注)
+    if (res && res.ok) { G.cities = res.cities; redrawGlobe(); }
+  });
   $("layers-all").addEventListener("change", (e) => {
     const on = e.target.checked;
     for (const a of state.layers.assets) {
@@ -1222,6 +1245,9 @@ window.App = {
     switch (p.type) {
       case "log":
         logAppend(p.text);
+        break;
+      case "log_batch":
+        (p.lines || []).forEach((t) => logAppend(t));
         break;
       case "progress":
         if (state.exporting || p.task === "gif" || p.task === "export") {

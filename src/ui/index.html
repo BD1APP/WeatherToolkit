@@ -70,6 +70,7 @@
       <div id="viz-modes"></div>
       <div class="vt-sep"></div>
       <button id="btn-viz-map" class="vt-btn vt-toggle active" title="地理叠加开关">地理</button>
+      <button id="btn-viz-city" class="vt-btn vt-toggle" title="城市点开关 (静止卫星)">城市</button>
       <button id="btn-viz-fit" class="vt-btn vt-icon" title="适配窗口">
         <svg class="ic"><use href="#i-fit"/></svg>
       </button>
@@ -219,6 +220,10 @@
           <select id="frame-channel"></select>
           <label class="field-label">帧延迟 (ms)</label>
           <input id="frame-delay" type="number" value="300" min="50" max="5000" step="50">
+          <div class="opt-grid" style="margin-top:6px">
+            <label class="check"><input type="checkbox" id="opt-frames-map"><span>地理叠加</span></label>
+            <label class="check"><input type="checkbox" id="opt-frames-city"><span>城市点</span></label>
+          </div>
           <div class="row-btns">
             <button id="btn-frames-preview" class="std-btn" disabled>预览动画</button>
             <button id="btn-frames-gif" class="primary-btn" disabled>生成 GIF</button>
@@ -262,6 +267,7 @@
           </div>
           <label class="check"><input type="checkbox" id="opt-coast" checked><span>海岸线 / 国界叠加</span></label>
           <label class="check"><input type="checkbox" id="opt-grat" checked><span>经纬网</span></label>
+          <label class="check"><input type="checkbox" id="opt-city"><span>城市点</span></label>
           <button id="btn-globe-reset" class="std-btn" style="width:100%;margin-top:10px">重置视角</button>
           <button id="btn-layers-export" class="primary-btn" style="width:100%;margin-top:8px">导出合成图</button>
         </div>

@@ -14,6 +14,7 @@ import os
 import shutil
 import sys
 import threading
+import time
 import urllib.request
 
 import numpy as np
@@ -105,6 +106,24 @@ class Api:
         self._layer_info = {}     # key -> (sat, stamp) 图层导出分目录用
         self._mode_cache = {}     # 模式表缓存 (path -> modes)
         self._map_cache = {}      # 底图/海岸线 b64 缓存
+        # 日志队列: 聚合后 300ms 批量推送, 避免逐行 evaluate_js 洪泛 UI 线程
+        self._logq = []
+        self._loglock = threading.Lock()
+        threading.Thread(target=self._log_flusher, daemon=True).start()
+
+    def _log_flusher(self):
+        while True:
+            time.sleep(0.3)
+            with self._loglock:
+                if not self._logq:
+                    continue
+                lines = self._logq
+                self._logq = []
+            self._push("log_batch", lines=lines[:80])   # 单次上限防超长
+            if len(lines) > 80:
+                rest = lines[80:]
+                time.sleep(0.3)
+                self._push("log_batch", lines=rest[:80])
 
     # ---------------- 事件 ----------------
     def _push(self, type_, **kw):
@@ -117,7 +136,8 @@ class Api:
             pass
 
     def _push_log(self, text):
-        self._push("log", text=text)
+        with self._loglock:
+            self._logq.append(text)
 
     def _push_progress(self, task, label, cur, total):
         self._push("progress", task=task, label=label, cur=cur, total=total)
@@ -449,6 +469,56 @@ class Api:
             self._push_log(f"!! 地理叠加失败: {type(e).__name__}: {e}")
         return img
 
+    def _draw_cities(self, kind, path, img, ctx, meta):
+        """城市点叠加: GEO 卫星按盘面投影画点 (FY-3 granule 不支持)"""
+        if kind == "FY3":
+            return img
+        try:
+            import fy4_cities
+            from PIL import Image as PILImage, ImageDraw
+            pil = PILImage.fromarray(img)
+            d = ImageDraw.Draw(pil)
+            h, w = img.shape[:2]
+            if kind == "FY4":
+                geom = ctx.get("geom") or fd.get_geom(path)
+                H, dth, lon0 = geom
+                proj = lambda lon, lat: fd.geo_to_px(lon, lat, H, dth, h, lon0)
+            elif kind == "FY2":
+                import fy2_svisr as f2
+                hdr = ctx.get("geom_fy2")
+                if hdr is None:
+                    hdr = (f2.nom_read_header(path) if f2._is_nom_hdf(path)
+                           else f2.read_header(path))
+                H, dth, row0, col0, lon0 = f2.geom_of(
+                    hdr, meta.get("name"), nom=bool(ctx.get("nom")))
+                proj = lambda lon, lat: f2.geo_to_px_fy2(
+                    lon, lat, H, dth, row0, col0, lon0)
+            elif kind == "GK2A":
+                import gk2a_ingest as gk
+                proj_p = ctx.get("proj") or gk.load_product(path).get("proj")
+                if proj_p is None:
+                    return img
+                proj = lambda lon, lat: gk.ll_to_px_gk2a(lon, lat, proj_p)
+            else:
+                return img
+            r = max(1, h // 1000)
+            for _nm, _adm, lon, lat in fy4_cities.CITY_LIST:
+                try:
+                    c, rr, vis = proj(float(lon), float(lat))
+                except Exception:
+                    continue
+                if not vis[0]:
+                    continue
+                x, y = int(round(c[0])), int(round(rr[0]))
+                if 0 <= x < w and 0 <= y < h:
+                    d.ellipse([x - r, y - r, x + r, y + r],
+                              fill=(111, 189, 208),
+                              outline=(20, 30, 38), width=1)
+            return np.asarray(pil)
+        except Exception as e:
+            self._push_log(f"!! 城市点失败: {type(e).__name__}: {e}")
+            return img
+
     def render_mode_preview(self, path, mode, opts):
         """标签1模式预览: mode ∈ cloud/temp/vapor/tc; 默认叠加地理要素"""
         with self.lock:
@@ -488,6 +558,9 @@ class Api:
                 if do_map:
                     img = self._draw_map_for(info["kind"], path, img,
                                              ctx, meta)
+                if opts.get("city"):
+                    img = self._draw_cities(info["kind"], path, img,
+                                            ctx, meta)
             finally:
                 sys.stdout = old
             b64 = base64.b64encode(fd.image_bytes(img, max_px=1800)).decode()
@@ -539,28 +612,30 @@ class Api:
             return {"ok": True, "path": p}
         return {"ok": False}
 
-    def build_gif(self, paths, spec, cmap, delay_ms, out_path=None):
+    def build_gif(self, paths, spec, cmap, delay_ms, out_path=None, opts=None):
         """多帧 GIF: 后台线程逐帧渲染 → 编码; 事件 gif_frame/gif_done"""
         with self.lock:
             if self.busy:
                 return {"ok": False, "busy": True, "msg": "任务进行中"}
             self.busy = True
         threading.Thread(target=self._gif_job, daemon=True,
-                         args=(paths, spec, cmap, delay_ms, out_path)).start()
+                         args=(paths, spec, cmap, delay_ms, out_path,
+                               opts or {})).start()
         return {"ok": True}
 
-    def render_frames(self, paths, spec, cmap, delay_ms=300):
+    def render_frames(self, paths, spec, cmap, delay_ms=300, opts=None):
         """仅渲染帧 (预览动画用, 不编码落盘); 事件 gif_frame/gif_done(preview)"""
         with self.lock:
             if self.busy:
                 return {"ok": False, "busy": True, "msg": "任务进行中"}
             self.busy = True
         threading.Thread(target=self._frames_job, daemon=True,
-                         args=(paths, spec, cmap, delay_ms)).start()
+                         args=(paths, spec, cmap, delay_ms, opts or {})).start()
         return {"ok": True}
 
-    def _render_frame_list(self, paths, spec, cmap, max_px):
-        """公共: 逐帧渲染 → PIL 帧列表 (事件推送 gif_frame)"""
+    def _render_frame_list(self, paths, spec, cmap, max_px, opts=None):
+        """公共: 逐帧渲染 → PIL 帧列表 (事件推送 gif_frame); opts: map/city 叠加"""
+        opts = opts or {}
         import gif_build
         frames = []
         paths = sorted(paths or [],
@@ -574,9 +649,13 @@ class Api:
         try:
             for i, p in enumerate(paths):
                 info = sr.detect(p)
-                ctx = self._prepare_ctx(p, info, {})
+                ctx = self._prepare_ctx(p, info,
+                                        {"map": bool(opts.get("map")),
+                                         "cloud": False, "markers": None})
                 img, meta = self._render_one(
                     p, info, spec, ctx, {"ir_color": False, "bar": False})
+                if opts.get("city"):
+                    img = self._draw_cities(info["kind"], p, img, ctx, meta)
                 if cmap and cmap not in ("gray", None) and img.ndim == 2:
                     import colormaps
                     img = colormaps.apply(img, cmap)
@@ -590,13 +669,14 @@ class Api:
                 b64 = base64.b64encode(buf.getvalue()).decode()
                 self._push("gif_frame", index=i, total=total,
                            image="data:image/png;base64," + b64)
+                time.sleep(0.06)     # 让 UI 线程消化帧图, 防止未响应
         finally:
             sys.stdout = old
         return frames, paths
 
-    def _frames_job(self, paths, spec, cmap, delay_ms):
+    def _frames_job(self, paths, spec, cmap, delay_ms, opts=None):
         try:
-            frames, _ = self._render_frame_list(paths, spec, cmap, 900)
+            frames, _ = self._render_frame_list(paths, spec, cmap, 900, opts)
             self._push("gif_done", ok=True, preview=True, frames=len(frames),
                        delay=int(delay_ms or 300))
             self._push_log(f"帧渲染完成 ({len(frames)} 帧), 预览动画就绪")
@@ -607,11 +687,12 @@ class Api:
         finally:
             self.busy = False
 
-    def _gif_job(self, paths, spec, cmap, delay_ms, out_path):
+    def _gif_job(self, paths, spec, cmap, delay_ms, out_path, opts=None):
         import gif_build
         done = 0
         try:
-            frames, paths = self._render_frame_list(paths, spec, cmap, 1400)
+            frames, paths = self._render_frame_list(paths, spec, cmap, 1400,
+                                                    opts)
             done = len(frames)
             base = os.path.basename(paths[0]).split(".")[0]
             n = os.path.basename(paths[-1]).split(".")[0]
