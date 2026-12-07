@@ -168,6 +168,10 @@ async function initGlobe() {
     G.controls.minDistance = 1.15;      // 贴地
     G.controls.maxDistance = 6;         // 远观
     G.controls.rotateSpeed = 0.55;
+    /* 按需渲染: 仅交互/纹理变化时提交帧 (持续 60fps 会拖垮窗口拖拽) */
+    G.dirty = true;
+    G.controls.addEventListener("change", () => { G.dirty = true; });
+    G.controls.update();
     /* 离屏合成画布: equirectangular 坐标系 = SphereGeometry 原生 UV */
     G.canvas = document.createElement("canvas");
     G.canvas.width = MAP_W;
@@ -202,11 +206,20 @@ function resizeGlobe() {
   G.renderer.setSize(w, h, false);
   G.camera.aspect = w / h;
   G.camera.updateProjectionMatrix();
+  G.dirty = true;
 }
+let _resizeTimer = null;
+window.addEventListener("resize", () => {
+  if (!G.ready) return;
+  clearTimeout(_resizeTimer);
+  _resizeTimer = setTimeout(resizeGlobe, 150);
+});
 function animateGlobe() {
   requestAnimationFrame(animateGlobe);
   if (!G.ready) return;
-  G.controls.update();
+  const moving = G.controls.update();   // damping 惯性期间返回 true
+  if (!moving && !G.dirty) return;      // 无变化不提交 GPU 帧
+  G.dirty = false;
   G.renderer.render(G.scene, G.camera);
 }
 /* 经纬 → 球面方向 (对齐 SphereGeometry UV: u=(lon+180)/360, v=(90-lat)/180) */
@@ -222,6 +235,7 @@ function resetGlobeView() {
   G.camera.position.set(DEFAULT_CAM.x, DEFAULT_CAM.y, DEFAULT_CAM.z);
   G.controls.target.set(0, 0, 0);
   G.controls.update();
+  G.dirty = true;
 }
 function focusGlobeAt(lat, lon) {
   if (!G.ready) return;
@@ -256,7 +270,7 @@ function redrawGlobe() {
       c.beginPath(); c.arc(x, y, 2, 0, 6.2832); c.fill();
     }
   }
-  if (G.tex) G.tex.needsUpdate = true;
+  if (G.tex) { G.tex.needsUpdate = true; G.dirty = true; }
 }
 
 /* ---------------- 标签切换 ---------------- */

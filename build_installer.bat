@@ -32,6 +32,16 @@ xcopy /e /i /q "dist\fy_app" "dist\portable\WeatherToolkit\" >nul || goto :err
 powershell -NoProfile -Command "Compress-Archive -Path 'dist\portable\WeatherToolkit' -DestinationPath 'dist\WeatherToolkit-%VER%-win64-portable.zip' -Force" || goto :err
 rmdir /s /q dist\portable
 
+echo === [4/3] copy releases to software dir ===
+REM Separate software from project: sync latest Setup+zip to software dir.
+REM Override location with env var SOFTDIR if needed.
+if "%SOFTDIR%"=="" set SOFTDIR=D:\HAM\Weather Demode\WeatherToolkit
+if exist "%SOFTDIR%" (
+  copy /y "installer\WeatherToolkit-Setup-%VER%-x64.exe" "%SOFTDIR%" >nul || goto :err
+  copy /y "dist\WeatherToolkit-%VER%-win64-portable.zip" "%SOFTDIR%" >nul || goto :err
+  echo Copied to %SOFTDIR%
+)
+
 echo.
 echo Done! Version %VER%
 echo   installer\WeatherToolkit-Setup-%VER%-x64.exe
