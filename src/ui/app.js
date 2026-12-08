@@ -1313,12 +1313,15 @@ window.App = {
 
 /* ---------------- 初始化 ---------------- */
 function waitApi(attempt = 0) {
-  if (window.pywebview && window.pywebview.api) {
+  /* 桥分两阶段注入: pywebview.api 对象先出现, 方法列表稍后才有
+     必须等到具体方法存在, 否则启动早期调用会报 not a function */
+  const b = window.pywebview;
+  if (b && b.api && typeof b.api.map_coast === "function") {
     loadSettings();
-    initBaseMap();       // 桥就绪后再加载底图/海岸线 (修复叠加需手动开关)
+    initBaseMap();
     return;
   }
-  if (attempt < 100) setTimeout(() => waitApi(attempt + 1), 100);
+  if (attempt < 150) setTimeout(() => waitApi(attempt + 1), 100);
   else toast("后端桥初始化失败", "err");
 }
 window.addEventListener("DOMContentLoaded", () => {

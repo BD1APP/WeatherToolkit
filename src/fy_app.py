@@ -98,7 +98,7 @@ class Api:
     """js_api 桥 (pywebview 在后台线程中调用各方法)"""
 
     def __init__(self):
-        self.window = None
+        self._window = None    # 下划线开头: 避开 pywebview 桥对 Api 属性的递归枚举
         self.busy = False
         self.lock = threading.Lock()
         self._ctx_cache = {}      # 渲染上下文缓存 (path+叠加要素 -> ctx)
@@ -130,7 +130,7 @@ class Api:
         payload = {"type": type_}
         payload.update(kw)
         try:
-            self.window.evaluate_js(
+            self._window.evaluate_js(
                 f"window.App&&App.onEvent({json.dumps(payload, ensure_ascii=False)})")
         except Exception:
             pass
@@ -249,7 +249,7 @@ class Api:
 
     # ---------------- 对话框 ----------------
     def select_file(self):
-        res = self.window.create_file_dialog(
+        res = self._window.create_file_dialog(
             webview.OPEN_DIALOG, allow_multiple=False,
             file_types=("气象卫星数据文件 (*.hdf;*.HDF;*.h5;*.H5;*.he5;*.HE5;*.dat;*.DAT;*.VISSR;*.pgm;*.PGM;*.pbm;*.PBM)",
                         "所有文件 (*.*)"))
@@ -259,7 +259,7 @@ class Api:
         return {"ok": False}
 
     def select_dir(self):
-        res = self.window.create_file_dialog(webview.FOLDER_DIALOG)
+        res = self._window.create_file_dialog(webview.FOLDER_DIALOG)
         if res:
             p = res[0] if isinstance(res, (list, tuple)) else res
             return {"ok": True, "path": p}
@@ -576,7 +576,7 @@ class Api:
 
     # ---------------- 多帧 GIF (标签3) ----------------
     def select_files(self):
-        res = self.window.create_file_dialog(
+        res = self._window.create_file_dialog(
             webview.OPEN_DIALOG, allow_multiple=True,
             file_types=("气象卫星数据文件 (*.hdf;*.HDF;*.h5;*.H5;*.he5;*.HE5;*.dat;*.DAT;*.VISSR;*.pgm;*.PGM)",
                         "所有文件 (*.*)"))
@@ -605,7 +605,7 @@ class Api:
 
     def select_save_file(self, default_name="output.gif"):
         """保存文件对话框 (GIF 导出位置)"""
-        res = self.window.create_file_dialog(
+        res = self._window.create_file_dialog(
             webview.SAVE_DIALOG, save_filename=default_name)
         if res:
             p = res if isinstance(res, str) else res[0]
@@ -951,7 +951,7 @@ def main():
         sys.exit(1)
     try:
         api = Api()
-        api.window = webview.create_window(
+        api._window = webview.create_window(
             "气象卫星产品解码器",
             os.path.join(ui, "index.html"),
             js_api=api, width=1500, height=940, min_size=(1160, 720))
