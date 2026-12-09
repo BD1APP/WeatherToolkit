@@ -584,22 +584,35 @@ class Api:
             return {"ok": True, "paths": list(res)}
         return {"ok": False}
 
+    def _identify_asset(self, p):
+        """识别单个文件 → 资产 dict 或 None"""
+        try:
+            info = sr.detect(p)
+        except Exception:
+            return None
+        if info.get("kind") is None or info.get("nav_only"):
+            return None
+        return {"key": p, "path": p,
+                "sat": info.get("sat") or "?",
+                "kind": info.get("kind"),
+                "orbit": sr.satellite_class(info.get("kind")),
+                "stamp": info.get("stamp") or "",
+                "size_mb": info.get("size_mb")}
+
     def load_files(self, paths):
-        """批量识别 (多帧/多图层导入) → 资产列表"""
-        out = []
+        """批量识别 (多帧/多图层导入) → 资产列表; 路径为目录时递归枚举全部文件"""
+        expanded = []
         for p in paths or []:
-            try:
-                info = sr.detect(p)
-            except Exception:
-                continue
-            if info.get("kind") is None or info.get("nav_only"):
-                continue
-            out.append({"key": p, "path": p,
-                        "sat": info.get("sat") or "?",
-                        "kind": info.get("kind"),
-                        "orbit": sr.satellite_class(info.get("kind")),
-                        "stamp": info.get("stamp") or "",
-                        "size_mb": info.get("size_mb")})
+            if os.path.isdir(p):
+                for root, _dirs, files in os.walk(p):
+                    expanded.extend(os.path.join(root, f) for f in files)
+            else:
+                expanded.append(p)
+        out = []
+        for p in expanded:
+            a = self._identify_asset(p)
+            if a:
+                out.append(a)
         out.sort(key=lambda a: a["stamp"])
         return {"ok": True, "assets": out}
 

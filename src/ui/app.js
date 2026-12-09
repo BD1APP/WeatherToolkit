@@ -734,9 +734,43 @@ function exportCurrentPreview() {
 /* ================= 标签3 多帧连续 ================= */
 function framesInit() {
   $("btn-frames-import").addEventListener("click", framesImport);
+  $("btn-frames-import-dir").addEventListener("click", framesImportDir);
   $("btn-frames-preview").addEventListener("click", framesPreview);
   $("btn-frames-gif").addEventListener("click", framesGif);
   $("btn-frames-pause").addEventListener("click", framesTogglePause);
+}
+async function framesImportDir() {
+  /* 选文件夹 → 后端递归枚举全部文件自动识别; 多次导入可累积不同文件夹 */
+  const res = await call(() => api().select_dir());
+  if (!res || !res.ok || !res.path) return;
+  setStatus("扫描文件夹…", true);
+  const loaded = await call(() => api().load_files([res.path]));
+  setStatus("就绪", false);
+  if (!loaded || !loaded.ok) return;
+  const assets = loaded.assets;
+  if (!assets.length) {
+    toast("文件夹内没有可识别的数据文件", "err");
+    return;
+  }
+  const allSats = new Set(
+    [...state.frames.assets, ...assets].map((a) => a.sat));
+  if (allSats.size > 1) {
+    toast("警告: 载入列表混入了不同卫星的数据, 请自行甄别", "err");
+  }
+  let added = 0;
+  for (const a of assets) {
+    if (state.frames.assets.some((x) => x.key === a.key)) continue;
+    state.frames.assets.push(a);
+    added++;
+  }
+  state.frames.frames = [];
+  stopFramesAnim();
+  $("btn-frames-pause").classList.add("hidden");
+  renderFramesList();
+  await framesLoadChannels();
+  toast(`文件夹导入: 新增 ${added} 个` +
+        (added < assets.length ? ` (跳过 ${assets.length - added} 个已存在)` : ""),
+        "ok");
 }
 async function framesImport() {
   const res = await call(() => api().select_files());
