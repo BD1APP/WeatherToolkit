@@ -908,6 +908,76 @@ class Api:
         except Exception as e:
             return {"ok": False, "msg": f"IP 定位失败: {e}"}
 
+    # ---------------- 过境计算 (标签5) ----------------
+    def transit_tle_update(self):
+        """在线更新 FY-3 TLE 缓存 (CelesTrak, TLE 优先失败切 OMM)"""
+        try:
+            import transit_calc as tc
+            data = tc.fetch_tle()
+            tc.save_tle_cache(_appdata_dir(), data)
+            return {"ok": True, "count": len(data["sats"]),
+                    "format": data.get("format"),
+                    "epoch": tc.tle_epoch(data)}
+        except Exception as e:
+            return {"ok": False, "msg": f"TLE 更新失败: {e}"}
+
+    def transit_tle_status(self):
+        """当前 TLE 数据来源与纪元 (前端显示数据新旧)"""
+        try:
+            import transit_calc as tc
+            data, src = tc.load_tle(_appdata_dir())
+            if not data:
+                return {"ok": True, "source": "none", "count": 0,
+                        "epoch": "", "format": ""}
+            return {"ok": True, "source": src,
+                    "count": len(data.get("sats", {})),
+                    "epoch": tc.tle_epoch(data),
+                    "format": data.get("format", "")}
+        except Exception as e:
+            return {"ok": False, "msg": str(e)}
+
+    def transit_calc(self, lat, lon, sats, hours):
+        """计算成像覆盖过境 (后台线程, 事件 transit_result 推送)"""
+        try:
+            lat = float(lat)
+            lon = float(lon)
+            hours = float(hours)
+        except (TypeError, ValueError):
+            return {"ok": False, "msg": "经纬度/时长格式错误"}
+        if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+            return {"ok": False, "msg": "经纬度超出范围"}
+        if not (1 <= hours <= 24 * 14):
+            return {"ok": False, "msg": "时长范围 1h ~ 14 天"}
+        if not sats:
+            return {"ok": False, "msg": "请至少勾选一颗卫星"}
+        with self.lock:
+            if self.busy:
+                return {"ok": False, "busy": True, "msg": "任务进行中"}
+            self.busy = True
+        threading.Thread(target=self._transit_job, daemon=True,
+                         args=(lat, lon, list(sats), hours)).start()
+        return {"ok": True}
+
+    def _transit_job(self, lat, lon, sats, hours):
+        try:
+            import transit_calc as tc
+            data, src = tc.load_tle(_appdata_dir())
+            if not data:
+                raise ValueError("无可用 TLE 数据, 请点击「更新 TLE」联网获取")
+            recs = tc.build_satrecs(data.get("sats", {}))
+            recs = {k: v for k, v in recs.items() if k in sats}
+            if not recs:
+                raise ValueError("勾选的卫星均无有效轨道数据")
+            passes = tc.passes(lat, lon, recs, hours)
+            self._push("transit_result", ok=True, passes=passes,
+                       source=src, epoch=tc.tle_epoch(data),
+                       count=len(passes))
+        except Exception as e:
+            self._push("transit_result", ok=False,
+                       msg=f"{type(e).__name__}: {e}", count=0)
+        finally:
+            self.busy = False
+
     # ---------------- 设置 ----------------
     def _load_settings(self):
         try:

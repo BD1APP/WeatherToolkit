@@ -44,6 +44,7 @@
     <button class="tab" data-tab="single">单帧绘制</button>
     <button class="tab" data-tab="frames">多帧连续</button>
     <button class="tab" data-tab="layers">多图层叠加</button>
+    <button class="tab" data-tab="transit">过境计算</button>
   </nav>
   <div class="top-actions">
     <span id="sat-chip" class="chip chip-hidden" data-kind="">未加载数据</span>
@@ -281,6 +282,70 @@
           <p>三维地球底座 · 圆盘拉平与极轨数据贴为球面图层</p>
         </div>
         <div id="map-info" class="tab-info">就绪</div>
+      </main>
+    </div>
+  </section>
+
+  <!-- ============ 标签5 过境计算 ============ -->
+  <section id="page-transit" class="page">
+    <div class="transit-layout">
+      <aside class="tab-side">
+        <div class="tab-side-head">
+          <span class="tab-side-title">观测点</span>
+        </div>
+        <div class="tr-form">
+          <label class="field-label">按城市选择</label>
+          <select id="tr-city"></select>
+          <label class="field-label">纬度 (°)</label>
+          <input id="tr-lat" type="text" inputmode="decimal" placeholder="-90 ~ 90">
+          <label class="field-label">经度 (°)</label>
+          <input id="tr-lon" type="text" inputmode="decimal" placeholder="-180 ~ 180">
+          <button id="btn-tr-locate" class="std-btn" style="width:100%;margin-top:6px">定位本机</button>
+        </div>
+        <section class="panel open" data-panel="tr-sat">
+          <button class="panel-head" data-toggle>
+            <span class="panel-no">02</span>
+            <span class="panel-title">卫星</span>
+            <span class="panel-arrow"></span>
+          </button>
+          <div class="panel-body">
+            <label class="check"><input type="checkbox" class="tr-sat-cb" value="FY-3A"><span>FY-3A (退役)</span></label>
+            <label class="check"><input type="checkbox" class="tr-sat-cb" value="FY-3B"><span>FY-3B (退役)</span></label>
+            <label class="check"><input type="checkbox" class="tr-sat-cb" value="FY-3C"><span>FY-3C (退役)</span></label>
+            <label class="check"><input type="checkbox" class="tr-sat-cb" value="FY-3D" checked><span>FY-3D</span></label>
+            <label class="check"><input type="checkbox" class="tr-sat-cb" value="FY-3E" checked><span>FY-3E</span></label>
+            <label class="check"><input type="checkbox" class="tr-sat-cb" value="FY-3F" checked><span>FY-3F</span></label>
+            <label class="check"><input type="checkbox" class="tr-sat-cb" value="FY-3G" checked><span>FY-3G</span></label>
+            <label class="check"><input type="checkbox" class="tr-sat-cb" value="FY-3H" checked><span>FY-3H</span></label>
+          </div>
+        </section>
+        <div class="tab-side-opts">
+          <label class="field-label">预报时长</label>
+          <select id="tr-hours">
+            <option value="24">未来 24 小时</option>
+            <option value="48" selected>未来 48 小时</option>
+            <option value="72">未来 3 天</option>
+            <option value="168">未来 7 天</option>
+          </select>
+          <button id="btn-tr-calc" class="primary-btn" style="width:100%;margin-top:10px">计算过境</button>
+          <button id="btn-tr-tle" class="std-btn" style="width:100%;margin-top:8px">更新 TLE</button>
+          <p class="hint" id="tr-tle-status">TLE: 读取中…</p>
+        </div>
+      </aside>
+      <main id="transit-stage">
+        <div id="transit-result" class="tr-result">
+          <div id="tr-empty" class="empty-overlay">
+            <div class="empty-mark" aria-hidden="true"></div>
+            <h2>过境计算</h2>
+            <p>选择观测点与 FY-3 卫星，计算 MERSI 成像刈幅覆盖选点的时段</p>
+          </div>
+          <table id="tr-table" class="tr-table hidden">
+            <thead>
+              <tr><th>卫星</th><th>开始 (本地)</th><th>结束 (本地)</th><th>时长</th><th>最近星下点</th></tr>
+            </thead>
+            <tbody id="tr-body"></tbody>
+          </table>
+        </div>
       </main>
     </div>
   </section>

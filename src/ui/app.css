@@ -436,6 +436,41 @@ input[readonly] { color: var(--tx-1); }
 #globe-viewport:active { cursor: grabbing; }
 #globe-viewport canvas { display: block; width: 100%; height: 100%; }
 
+/* ---------------- 标签5 过境计算 ---------------- */
+#page-transit { background: var(--bg-0); }
+.transit-layout {
+  flex: 1; display: flex; min-height: 0; width: 100%;
+}
+.tr-form { padding: 10px 12px 12px; }
+.tr-form select, .tr-form input { width: 100%; }
+#transit-stage {
+  flex: 1; position: relative; display: flex; flex-direction: column;
+  min-width: 0; min-height: 0;
+}
+.tr-result {
+  position: relative; flex: 1; min-width: 0; min-height: 0;
+  overflow: auto; padding: 12px 14px;
+}
+.tr-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.tr-table th {
+  position: sticky; top: 0; z-index: 1;
+  background: var(--bg-0);
+  text-align: left; font-size: 11px; font-weight: 600;
+  color: var(--tx-2); letter-spacing: .3px; white-space: nowrap;
+  padding: 8px 10px; border-bottom: 1px solid var(--line);
+}
+.tr-table td {
+  padding: 6px 10px; font-size: 11.5px; color: var(--tx-1);
+  white-space: nowrap; border-bottom: 1px solid var(--line-soft);
+}
+.tr-table tbody tr:hover { background: var(--bg-1); }
+.tr-table th:first-child, .tr-table td:first-child { color: var(--accent); }
+/* 时间/时长/距离列: 等宽数字, 便于纵向比对 */
+.tr-table th:nth-child(n+2), .tr-table td:nth-child(n+2) {
+  font-family: var(--mono); font-variant-numeric: tabular-nums;
+}
+.tr-table td:nth-child(5) { color: var(--tx-2); }
+
 /* ---------------- 右键通道菜单 ---------------- */
 .ctx-menu {
   position: fixed; z-index: 300;

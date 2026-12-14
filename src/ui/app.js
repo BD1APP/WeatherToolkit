@@ -1287,6 +1287,128 @@ $("btn-log").addEventListener("click", () => {
 });
 $("btn-log-clear").addEventListener("click", () => { $("log-box").textContent = ""; });
 
+/* ================= 标签5 过境计算 ================= */
+function transitInit() {
+  $("btn-tr-locate").addEventListener("click", async () => {
+    const res = await call(() => api().locate_ip());
+    if (res && res.ok) {
+      $("tr-lat").value = res.lat.toFixed(3);
+      $("tr-lon").value = res.lon.toFixed(3);
+      toast(`定位: ${res.city || "本机"} (${res.lat.toFixed(2)}, ${res.lon.toFixed(2)})`, "ok");
+    } else if (res && res.msg) {
+      toast(res.msg, "err");
+    }
+  });
+  $("btn-tr-calc").addEventListener("click", transitCalc);
+  $("btn-tr-tle").addEventListener("click", transitTleUpdate);
+  transitFillCities();
+  transitTleStatus();
+}
+async function transitFillCities() {
+  const res = await call(() => api().get_cities());
+  if (!res || !res.ok) return;
+  const sel = $("tr-city");
+  sel.innerHTML = "";
+  const opt0 = document.createElement("option");
+  opt0.value = "";
+  opt0.textContent = "手动输入经纬度";
+  sel.appendChild(opt0);
+  for (const c of res.cities) {
+    const o = document.createElement("option");
+    o.value = `${c.lat},${c.lon}`;
+    o.textContent = `${c.name}`;
+    sel.appendChild(o);
+  }
+  sel.addEventListener("change", () => {
+    if (!sel.value) return;
+    const [la, lo] = sel.value.split(",").map(Number);
+    $("tr-lat").value = la.toFixed(3);
+    $("tr-lon").value = lo.toFixed(3);
+  });
+}
+async function transitTleStatus() {
+  const res = await call(() => api().transit_tle_status());
+  const el = $("tr-tle-status");
+  if (!res || !res.ok || res.source === "none") {
+    el.textContent = "TLE: 无数据 — 请点击「更新 TLE」";
+    return;
+  }
+  const srcName = { cache: "缓存", builtin: "内置兜底" }[res.source] || res.source;
+  el.textContent =
+    `TLE: ${srcName} · ${res.count} 颗 · 纪元 ${res.epoch || "?"} · ${res.format}`;
+}
+async function transitTleUpdate() {
+  const btn = $("btn-tr-tle");
+  btn.disabled = true;
+  setStatus("更新 TLE…", true);
+  const res = await call(() => api().transit_tle_update());
+  btn.disabled = false;
+  setStatus("就绪", false);
+  if (res && res.ok) {
+    toast(`TLE 已更新: ${res.count} 颗 · 纪元 ${res.epoch}`, "ok");
+  } else if (res && res.msg) {
+    toast(res.msg, "err");
+  }
+  transitTleStatus();
+}
+async function transitCalc() {
+  const lat = parseFloat($("tr-lat").value);
+  const lon = parseFloat($("tr-lon").value);
+  if (Number.isNaN(lat) || Number.isNaN(lon)) {
+    toast("请先选择城市或输入经纬度", "err");
+    return;
+  }
+  const sats = [...document.querySelectorAll(".tr-sat-cb:checked")]
+    .map((c) => c.value);
+  if (!sats.length) { toast("请至少勾选一颗卫星", "err"); return; }
+  const hours = Number($("tr-hours").value) || 48;
+  const btn = $("btn-tr-calc");
+  btn.disabled = true;
+  setStatus(`计算过境 ${lat.toFixed(2)}, ${lon.toFixed(2)} …`, true);
+  const res = await call(() =>
+    api().transit_calc(lat, lon, sats, hours));
+  if (res && res.ok) return;                 // 结果经事件 transit_result 到达
+  btn.disabled = false;
+  setStatus("就绪", false);
+  if (res && res.msg) toast(res.msg, "err");
+}
+function _trLocal(iso) {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const p = (n, w = 2) => String(n).padStart(w, "0");
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ` +
+         `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+function _trDur(s) {
+  const m = Math.floor(s / 60), r = s % 60;
+  return m ? `${m}分${r}秒` : `${r}秒`;
+}
+function transitRender(p) {
+  const btn = $("btn-tr-calc");
+  btn.disabled = false;
+  setStatus("就绪", false);
+  if (!p.ok) { toast(p.msg || "过境计算失败", "err"); return; }
+  const body = $("tr-body");
+  body.innerHTML = "";
+  for (const a of p.passes) {
+    const tr = document.createElement("tr");
+    [a.sat, _trLocal(a.start), _trLocal(a.end), _trDur(a.dur_s),
+     `${a.min_dist_km} km`].forEach((v) => {
+      const td = document.createElement("td");
+      td.textContent = v;
+      tr.appendChild(td);
+    });
+    body.appendChild(tr);
+  }
+  $("tr-table").classList.toggle("hidden", !p.passes.length);
+  $("tr-empty").classList.toggle("hidden", !!p.passes.length);
+  if (!p.passes.length) {
+    toast("预报时段内无成像覆盖, 可加长预报时长或更换卫星", "");
+  } else {
+    toast(`共 ${p.passes.length} 个覆盖时段 · TLE ${p.epoch || "?"}`, "ok");
+  }
+}
+
 /* ---------------- 后端事件 ---------------- */
 window.App = {
   onEvent(p) {
@@ -1296,6 +1418,9 @@ window.App = {
         break;
       case "log_batch":
         (p.lines || []).forEach((t) => logAppend(t));
+        break;
+      case "transit_result":
+        transitRender(p);
         break;
       case "progress":
         if (state.exporting || p.task === "gif" || p.task === "export") {
@@ -1367,6 +1492,7 @@ window.addEventListener("DOMContentLoaded", () => {
   vizInit();
   framesInit();
   layersInit();
+  transitInit();
   updateButtons();
   initGlobe();           // 3D 地球底座 (先于数据加载, 渲染前即有地理模型)
   waitApi();

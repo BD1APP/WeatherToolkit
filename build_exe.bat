@@ -4,7 +4,7 @@ REM Requires: pip install -r requirements.txt pyinstaller
 setlocal
 cd /d "%~dp0"
 
-set DATA=--add-data "%~dp0data\ne_10m_coastline.shp;." --add-data "%~dp0data\ne_10m_admin_0_countries.shp;." --add-data "%~dp0data\ne_110m_coastline.geojson;."
+set DATA=--add-data "%~dp0data\ne_10m_coastline.shp;." --add-data "%~dp0data\ne_10m_admin_0_countries.shp;." --add-data "%~dp0data\ne_110m_coastline.geojson;." --add-data "%~dp0data\tle_fy3_fallback.txt;."
 set UI=--add-data "%~dp0src\ui\index.html;ui" --add-data "%~dp0src\ui\app.css;ui" --add-data "%~dp0src\ui\app.js;ui" --add-data "%~dp0src\ui\lib;ui\lib"
 
 echo === [1/2] fy_app (onedir) ===
