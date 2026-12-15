@@ -361,7 +361,7 @@
 <!-- 状态条 -->
 <div id="statusbar">
   <span id="st-status">就绪</span>
-  <span id="st-right">气象卫星产品解码器 v4.0.0</span>
+  <span id="st-right">气象卫星产品解码器</span>
 </div>
 
 <!-- 日志抽屉 -->
@@ -396,7 +396,38 @@
       <button id="btn-geo-file" class="std-btn">浏览…</button>
     </div>
     <p class="hint">修改后立即保存。产品会输出到所选根目录下的「卫星 / 观测时间」子文件夹中。</p>
+    <div class="update-box">
+      <div class="update-head">
+        <span class="field-label" style="margin:0">程序更新</span>
+        <span id="update-ver" class="chip">v4.3.0</span>
+      </div>
+      <p class="hint" id="update-status">当前版本正常</p>
+      <div class="update-actions">
+        <button id="btn-check-update" class="std-btn">检查更新</button>
+        <button id="btn-download-update" class="std-btn hidden">下载并安装</button>
+      </div>
+      <div class="update-bar-wrap hidden" id="update-bar-wrap">
+        <div class="update-bar"><div id="update-bar-fill"></div></div>
+        <span id="update-pct" class="asset-sub">0%</span>
+      </div>
+      <p class="hint hidden" id="update-notes"></p>
+    </div>
     <input id="outdir" type="hidden">
+  </div>
+</div>
+
+<!-- 导出成功弹窗 -->
+<div id="export-modal" class="modal hidden">
+  <div class="modal-mask" data-close-export></div>
+  <div class="modal-card export-modal-card">
+    <div class="modal-head">
+      <strong>导出成功</strong>
+      <button class="ghost-btn small" data-close-export>关闭</button>
+    </div>
+    <div class="export-ok-mark" aria-hidden="true">✓</div>
+    <p id="export-ok-msg" class="export-ok-msg"></p>
+    <p class="hint" id="export-ok-dir"></p>
+    <button id="btn-export-ok" class="primary-btn" style="width:100%;margin-top:8px" data-close-export>确定</button>
   </div>
 </div>
 

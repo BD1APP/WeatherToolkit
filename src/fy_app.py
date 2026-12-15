@@ -12,6 +12,7 @@ import io
 import json
 import os
 import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -25,6 +26,12 @@ import sat_registry as sr
 from fy4_cities import CITY_LIST
 
 HDF_EXTS = (".hdf", ".HDF", ".h5", ".H5", ".he5", ".HE5")
+
+# 应用版本 — 单一真源。前端状态条经 get_version() 读取, 不再硬编码。
+# 发布新版本时: 同步改这里 + build_installer.bat <版本号> + tag。
+APP_VERSION = "4.3.0"
+GITHUB_REPO = "BD1APP/WeatherToolkit"
+_UPDATE_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 
 
 def _base_dir():
@@ -907,6 +914,116 @@ class Api:
             return {"ok": False, "msg": "IP 定位失败"}
         except Exception as e:
             return {"ok": False, "msg": f"IP 定位失败: {e}"}
+
+    # ---------------- 版本与更新 ----------------
+    def get_version(self):
+        """当前版本 (前端状态条显示, 避免硬编码)"""
+        return {"ok": True, "version": APP_VERSION, "repo": GITHUB_REPO}
+
+    def _latest_release(self):
+        """查询 GitHub 最新 Release, 返回 (tag, notes, setup_url, size_mb)"""
+        req = urllib.request.Request(_UPDATE_API,
+                                     headers={"User-Agent": "WeatherToolkit-Updater",
+                                              "Accept": "application/vnd.github+json"})
+        data = json.loads(urllib.request.urlopen(req, timeout=15).read().decode())
+        tag = data.get("tag_name") or ""
+        setup = None
+        for a in data.get("assets", []):
+            n = a.get("name", "").lower()
+            if n.startswith("weathertoolkit-setup-") and n.endswith(".exe"):
+                setup = a
+                break
+        if not setup:
+            raise ValueError("最新 Release 未找到 Windows 安装包")
+        return (tag.lstrip("v"), data.get("body") or "",
+                setup["browser_download_url"], setup.get("size", 0) / 1048576.0)
+
+    def check_update(self):
+        """检查是否有新版本 (仅查询, 不下载)"""
+        try:
+            latest, notes, url, size_mb = self._latest_release()
+            def key(v):
+                try: return tuple(int(x) for x in v.split("."))
+                except Exception: return (0,)
+            return {"ok": True, "current": APP_VERSION, "latest": latest,
+                    "has_update": key(latest) > key(APP_VERSION),
+                    "notes": notes[:1500], "url": url,
+                    "size_mb": round(size_mb, 1)}
+        except Exception as e:
+            return {"ok": False, "msg": f"检查更新失败: {e}"}
+
+    def download_update(self):
+        """后台下载最新安装包到 %APPDATA%/WeatherToolkit/updates/
+        进度事件: update_progress; 完成事件: update_downloaded"""
+        if self.busy:
+            return {"ok": False, "busy": True, "msg": "已有任务进行中"}
+        try:
+            latest, notes, url, size_mb = self._latest_release()
+        except Exception as e:
+            return {"ok": False, "msg": f"检查更新失败: {e}"}
+        with self.lock:
+            self.busy = True
+        threading.Thread(target=self._download_job,
+                         daemon=True, args=(latest, url)).start()
+        return {"ok": True, "version": latest, "size_mb": round(size_mb, 1)}
+
+    def _download_job(self, ver, url):
+        tmpdir = os.path.join(_appdata_dir(), "updates")
+        os.makedirs(tmpdir, exist_ok=True)
+        try:
+            req = urllib.request.Request(
+                url,
+                headers={"User-Agent": "WeatherToolkit-Updater",
+                         "Accept": "application/octet-stream"})
+            resp = urllib.request.urlopen(req, timeout=30)
+            total = int(resp.headers.get("Content-Length") or 0)
+            path = os.path.join(tmpdir, f"WeatherToolkit-Setup-{ver}-x64.exe")
+            done = 0
+            last_pct = -1
+            with open(path, "wb") as fh:
+                while True:
+                    chunk = resp.read(262144)
+                    if not chunk:
+                        break
+                    fh.write(chunk)
+                    done += len(chunk)
+                    if total:
+                        pct = int(done * 100 / total)
+                        if pct != last_pct and pct % 5 == 0:
+                            self._push("update_progress", phase="download",
+                                       cur=done, total=total, pct=pct)
+                            last_pct = pct
+            self._push("update_progress", phase="download",
+                       cur=done, total=total or done, pct=100)
+            self._push("update_downloaded", ok=True, path=path,
+                       version=ver)
+            self._push_log(f"更新包已下载: {path}")
+        except Exception as e:
+            self._push("update_downloaded", ok=False,
+                       msg=f"下载失败: {type(e).__name__}: {e}")
+        finally:
+            self.busy = False
+
+    def install_update(self, path):
+        """启动安装包静默升级, 然后退出当前程序释放文件占用。
+        Inno Setup /CLOSEAPPLICATIONS 会关闭本程序; 弹 UAC 属 Windows 正常行为。"""
+        try:
+            if not path or not os.path.isfile(path):
+                return {"ok": False, "msg": "安装包不存在, 请先下载"}
+            flags = ("/VERYSILENT /SUPPRESSMSGBOXES /NORESTART "
+                     "/CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /RESTARTAPPLICATIONS")
+            subprocess.Popen(f'"{path}" {flags}', shell=True)
+            self._push_log("已启动更新安装, 程序即将退出")
+            # 给事件推送留出时间, 再强制退出以释放 exe 占用
+            threading.Thread(target=self._delayed_exit, daemon=True).start()
+            return {"ok": True}
+        except Exception as e:
+            return {"ok": False, "msg": f"启动安装失败: {e}"}
+
+    @staticmethod
+    def _delayed_exit():
+        time.sleep(1.2)
+        os._exit(0)
 
     # ---------------- 过境计算 (标签5) ----------------
     def transit_tle_update(self):

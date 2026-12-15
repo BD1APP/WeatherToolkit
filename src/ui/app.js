@@ -693,11 +693,21 @@ function finishExport(summary) {
     setStatus(`出图完成 ${summary.done}/${summary.total}`, false);
     toast(`出图完成: ${summary.done}/${summary.total} 张 → ${summary.outdir}`, "ok");
     logAppend(`== 出图完成 ${summary.done}/${summary.total} -> ${summary.outdir}`);
+    showExportDone(summary);
   } else if (summary) {
     setStatus("出图中断", false);
     toast("出图中断: " + (summary.msg || "未知错误"), "err");
   }
 }
+function showExportDone(summary) {
+  $("export-ok-msg").textContent =
+    `已导出 ${summary.done}/${summary.total} 张产品图`;
+  $("export-ok-dir").textContent = summary.outdir || "";
+  $("export-modal").classList.remove("hidden");
+}
+document.querySelectorAll("[data-close-export]").forEach((el) =>
+  el.addEventListener("click", () =>
+    $("export-modal").classList.add("hidden")));
 
 /* 顶部导出按钮: 按标签分派 */
 $("btn-export-top").addEventListener("click", () => {
@@ -1276,6 +1286,59 @@ $("btn-settings").addEventListener("click", () =>
 document.querySelectorAll("[data-close-modal]").forEach((el) =>
   el.addEventListener("click", () => $("settings-modal").classList.add("hidden")));
 
+/* ---------------- 程序更新 ---------------- */
+let updateInfo = null;   // 最近一次 check_update 结果
+async function loadVersion() {
+  const res = await call(() => api().get_version());
+  if (res && res.ok) {
+    $("st-right").textContent = `气象卫星产品解码器 v${res.version}`;
+    $("update-ver").textContent = `v${res.version}`;
+  }
+}
+$("btn-check-update").addEventListener("click", async () => {
+  const btn = $("btn-check-update");
+  btn.disabled = true;
+  $("update-status").textContent = "检查中…";
+  $("update-status").style.color = "";
+  const res = await call(() => api().check_update());
+  btn.disabled = false;
+  if (!res || !res.ok) {
+    $("update-status").textContent = res && res.msg ? res.msg : "检查失败";
+    $("update-status").style.color = "var(--err)";
+    return;
+  }
+  updateInfo = res;
+  if (res.has_update) {
+    $("update-status").textContent = `发现新版本 v${res.latest}（约 ${res.size_mb} MB）`;
+    $("update-status").style.color = "var(--accent)";
+    $("btn-download-update").classList.remove("hidden");
+    $("update-notes").textContent = res.notes || "";
+    $("update-notes").classList.remove("hidden");
+  } else {
+    $("update-status").textContent = "已是最新版本";
+    $("update-status").style.color = "var(--ok)";
+    $("btn-download-update").classList.add("hidden");
+  }
+});
+$("btn-download-update").addEventListener("click", async () => {
+  if (!updateInfo || !updateInfo.url) return;
+  const btn = $("btn-download-update");
+  btn.disabled = true;
+  btn.textContent = "下载中…";
+  $("update-status").textContent = "正在下载安装包…";
+  $("update-status").style.color = "var(--accent)";
+  $("update-bar-wrap").classList.remove("hidden");
+  $("update-bar-fill").style.width = "0%";
+  $("update-pct").textContent = "0%";
+  const res = await call(() => api().download_update());
+  if (!res || !res.ok) {
+    btn.disabled = false;
+    btn.textContent = "下载并安装";
+    $("update-status").textContent = res && res.msg ? res.msg : "下载启动失败";
+    $("update-status").style.color = "var(--err)";
+  }
+});
+
 /* ---------------- 日志抽屉 ---------------- */
 $("btn-log").addEventListener("click", () => {
   const d = $("log-drawer");
@@ -1430,6 +1493,27 @@ window.App = {
       case "export_done":
         finishExport(p);
         break;
+      case "update_progress":
+        if (p.phase === "download") {
+          $("update-bar-fill").style.width = (p.pct || 0) + "%";
+          $("update-pct").textContent = (p.pct || 0) + "%";
+          $("update-status").textContent =
+            `下载中 ${(p.pct || 0)}% · ${(p.cur / 1048576).toFixed(1)}/${(p.total / 1048576).toFixed(1)} MB`;
+        }
+        break;
+      case "update_downloaded":
+        if (!p.ok) {
+          $("update-status").textContent = p.msg || "下载失败";
+          $("update-status").style.color = "var(--err)";
+          $("btn-download-update").disabled = false;
+          $("btn-download-update").textContent = "重试下载";
+        } else {
+          $("update-status").textContent = "下载完成，正在安装…";
+          $("update-status").style.color = "var(--ok)";
+          toast("更新包下载完成，即将安装", "ok");
+          call(() => api().install_update(p.path));
+        }
+        break;
       case "gif_frame":
         state.frames.frames[p.index] = p.image;
         if (state.tab === "frames") {
@@ -1477,6 +1561,7 @@ function waitApi(attempt = 0) {
   const b = window.pywebview;
   if (b && b.api && typeof b.api.map_coast === "function") {
     loadSettings();
+    loadVersion();
     initBaseMap();
     return;
   }

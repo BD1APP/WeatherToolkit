@@ -527,6 +527,44 @@ input[readonly] { color: var(--tx-1); }
   margin-bottom: 10px;
 }
 .modal-head strong { font-size: var(--fs-ctrl); letter-spacing: .5px; }
+/* 导出成功弹窗 */
+.export-modal-card { width: 400px; text-align: center; }
+.export-ok-mark {
+  width: 48px; height: 48px; margin: 6px auto 12px;
+  border-radius: 50%; display: grid; place-items: center;
+  font-size: 26px; font-weight: 700; color: var(--ok);
+  border: 1px solid rgba(126, 200, 160, .5);
+  background: rgba(126, 200, 160, .1);
+}
+.export-ok-msg { font-size: var(--fs-body); color: var(--tx-0); line-height: 1.6; }
+.export-ok-dir {
+  font-family: var(--mono); font-size: var(--fs-aux);
+  color: var(--tx-2); word-break: break-all; margin-top: 6px;
+}
+/* 设置页 — 程序更新区 */
+.update-box {
+  margin-top: 12px; padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.update-head { display: flex; align-items: center; justify-content: space-between; }
+.update-head .chip { max-width: none; }
+.update-actions { display: flex; gap: 8px; margin-top: 6px; }
+.update-actions .std-btn { flex: 1; }
+.update-bar-wrap { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+.update-bar {
+  flex: 1; height: 6px; border-radius: var(--r-s);
+  background: var(--bg-3); overflow: hidden;
+}
+#update-bar-fill {
+  height: 100%; width: 0%;
+  background: linear-gradient(90deg, var(--accent-dim), var(--accent));
+  transition: width .2s;
+}
+#update-notes {
+  max-height: 120px; overflow-y: auto; white-space: pre-wrap;
+  background: var(--bg-0); border: 1px solid var(--line-soft);
+  border-radius: var(--r-s); padding: 8px 10px; margin-top: 8px;
+}
 
 /* ---------------- 字段 ---------------- */
 .field-label { display: block; font-size: var(--fs-aux); color: var(--tx-2); margin: 8px 0 4px; }
